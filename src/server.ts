@@ -44,6 +44,8 @@ const server = http.createServer(async (req, res) => {
       return void res.end(readFileSync(UI));
     }
 
+    if (path === '/favicon.ico') { res.writeHead(204); return void res.end(); }
+
     if (req.method === 'GET' && path === '/api/tasks') return json(res, 200, listTasks());
 
     if (req.method === 'POST' && path === '/api/tasks') {

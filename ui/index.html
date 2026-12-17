@@ -118,7 +118,8 @@ function renderEvent(e) {
   const out = [];
   if (e.type === 'assistant') {
     for (const b of d.message?.content ?? []) {
-      if (b.type === 'text' && b.text.trim()) out.push(el('div', 'msg assistant', b.text));
+      const txt = b.type === 'text' ? b.text.replace(/\n*FOREMAN_STATUS:\s*\w+\s*$/, '').trim() : '';
+      if (txt) out.push(el('div', 'msg assistant', txt));
       if (b.type === 'tool_use') {
         const i = b.input ?? {};
         out.push(el('div', 'tool', `▸ ${b.name}  ${i.command ?? i.file_path ?? i.pattern ?? i.url ?? JSON.stringify(i).slice(0, 140)}`));
