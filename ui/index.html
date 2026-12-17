@@ -41,21 +41,39 @@
   #reply { border-top:1px solid var(--line); padding:12px 20px; display:flex; gap:8px; }
   #reply textarea { flex:1; min-height:44px; max-height:160px; }
   .empty { margin:auto; color:var(--dim); }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(760px,92vw); padding:18px 20px; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  dialog h3 { margin:0 0 10px; } dialog label { display:block; color:var(--dim); font-size:12px; margin:10px 0 4px; }
+  dialog input, dialog select, dialog textarea { width:100%; } dialog .row { margin-top:12px; }
+  #p-q .q { background:#3b2a12; border:1px solid #7a5a1f; border-radius:6px; padding:6px 10px; margin-top:8px; font-size:13px; }
 </style>
 </head>
 <body>
 <aside>
   <header><h1>Foreman</h1><span id="need"></span></header>
   <form id="new">
-    <textarea id="prompt" placeholder="What should an agent do?" required></textarea>
-    <input id="repo" list="repos" placeholder="Repo path, e.g. ~/Documents/projects/foo" required>
+    <textarea id="prompt" placeholder="What should an agent do? Rough is fine, planning will tighten it." required></textarea>
+    <input id="repo" list="repos" placeholder="Repo (optional, auto-detected when planning)">
     <datalist id="repos"></datalist>
     <div class="row">
-      <select id="deliverable"><option value="branch">Deliver: branch</option><option value="pr">Deliver: PR</option></select>
-      <button class="primary" type="submit">Add task</button>
+      <button class="primary" type="submit" id="planBtn">Plan task</button>
+      <button type="button" id="quickBtn" title="Skip planning; needs a repo path">Quick add</button>
     </div>
     <div id="err" class="meta-line" style="color:#f87171"></div>
   </form>
+  <dialog id="planDlg">
+    <h3>Review task</h3>
+    <label>Title</label><input id="p-title">
+    <div class="row">
+      <div><label>Repo</label><select id="p-repo"></select></div>
+      <div><label>Deliver</label><select id="p-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div>
+    </div>
+    <div id="p-q"></div>
+    <label>Instructions for the agent (editable)</label>
+    <textarea id="p-spec" rows="14"></textarea>
+    <div id="p-err" class="meta-line" style="color:#f87171"></div>
+    <div class="row"><button class="primary" id="p-queue">Queue task</button><button id="p-cancel">Cancel</button></div>
+  </dialog>
   <div id="list"></div>
 </aside>
 <main>
@@ -149,15 +167,46 @@ async function select(id) {
   $('#log').scrollTop = $('#log').scrollHeight;
 }
 
+let repoList = [];
+async function loadRepos() {
+  repoList = await api('/repos').catch(() => []);
+  $('#repos').replaceChildren(...repoList.map((r) => { const o = document.createElement('option'); o.value = r; return o; }));
+}
+const base = (p) => p.split('/').pop();
+
+async function createFrom(body) {
+  const t = await api('/tasks', 'POST', body);
+  $('#prompt').value = ''; tasks.set(t.id, t); select(t.id); loadRepos();
+}
+
 $('#new').onsubmit = async (ev) => {
   ev.preventDefault(); $('#err').textContent = '';
+  const btn = $('#planBtn'); btn.disabled = true; btn.textContent = 'Planning…';
   try {
-    const t = await api('/tasks', 'POST', { prompt: $('#prompt').value, repo: $('#repo').value, deliverable: $('#deliverable').value });
-    const known = JSON.parse(localStorage.repos ?? '[]'); localStorage.repos = JSON.stringify([...new Set([$('#repo').value, ...known])].slice(0, 20));
-    loadRepos(); $('#prompt').value = ''; tasks.set(t.id, t); select(t.id);
+    const p = await api('/intake', 'POST', { prompt: $('#prompt').value, repo: $('#repo').value || undefined });
+    $('#p-title').value = p.title; $('#p-spec').value = p.spec; $('#p-deliv').value = p.deliverable; $('#p-err').textContent = '';
+    const sel = $('#p-repo'); sel.replaceChildren();
+    const first = document.createElement('option'); first.value = ''; first.textContent = p.repo ? '' : '— pick a repo —'; if (!p.repo) sel.append(first);
+    for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
+    sel.value = p.repo || ($('#repo').value && repoList.includes($('#repo').value) ? $('#repo').value : '');
+    $('#p-q').replaceChildren(...p.questions.map((q) => el('div', 'q', 'Open question: ' + q)));
+    $('#planDlg').showModal();
   } catch (e) { $('#err').textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = 'Plan task'; }
 };
-function loadRepos() { $('#repos').replaceChildren(...JSON.parse(localStorage.repos ?? '[]').map((r) => { const o = document.createElement('option'); o.value = r; return o; })); }
+$('#p-cancel').onclick = (e) => { e.preventDefault(); $('#planDlg').close(); };
+$('#p-queue').onclick = async (e) => {
+  e.preventDefault(); $('#p-err').textContent = '';
+  try {
+    await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value });
+    $('#planDlg').close();
+  } catch (err) { $('#p-err').textContent = err.message; }
+};
+$('#quickBtn').onclick = async () => {
+  $('#err').textContent = '';
+  try { await createFrom({ prompt: $('#prompt').value, repo: $('#repo').value, deliverable: 'branch' }); }
+  catch (e) { $('#err').textContent = e.message; }
+};
 
 async function sendReply() {
   const text = $('#text').value.trim(); if (!text || !sel) return;
@@ -168,7 +217,7 @@ $('#reply').onsubmit = (e) => { e.preventDefault(); sendReply(); };
 $('#text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendReply(); } };
 
 (async () => {
-  loadRepos();
+  await loadRepos();
   for (const t of await api('/tasks')) tasks.set(t.id, t);
   renderList();
   const es = new EventSource('/api/stream');

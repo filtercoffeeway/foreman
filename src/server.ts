@@ -2,6 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
+import { listRepos, planTask } from './intake.ts';
 import { createTask, markDone, markReview, sendMessage, stopTask, takeOver } from './manager.ts';
 
 export const PORT = Number(process.env.FOREMAN_PORT ?? 7777);
@@ -45,6 +46,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === '/favicon.ico') { res.writeHead(204); return void res.end(); }
+
+    if (req.method === 'GET' && path === '/api/repos') return json(res, 200, listRepos());
+
+    if (req.method === 'POST' && path === '/api/intake') {
+      const b = await readBody(req);
+      return json(res, 200, await planTask(String(b.prompt ?? ''), { repoHint: b.repo ? String(b.repo) : undefined }));
+    }
 
     if (req.method === 'GET' && path === '/api/tasks') return json(res, 200, listTasks());
 
