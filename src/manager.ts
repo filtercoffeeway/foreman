@@ -4,6 +4,8 @@ import { homedir } from 'node:os';
 import { db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
 import { createWorktree, repoRoot } from './worktree.ts';
 import { runTurn, killTree } from './runner.ts';
+import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
+import { statSync } from 'node:fs';
 
 const MAX_CONCURRENT = Number(process.env.FOREMAN_MAX_CONCURRENT ?? 3);
 const MAX_RETRIES = 3;
@@ -191,6 +193,7 @@ export async function sendMessage(id: string, text: string): Promise<void> {
   if (!t) throw new Error('no such task');
   if (!text.trim()) throw new Error('empty message');
   if (t.status === 'queued') throw new Error('task has not started yet');
+  if (watches.has(id)) throw new Error('you are driving this session in a terminal; quit it first, then hand back');
   addEvent(id, 'user_msg', { text });
   const l = live.get(id);
   if (l) {
@@ -213,6 +216,75 @@ export function markDone(id: string): void {
   const l = live.get(id);
   if (l) { l.killedFor = 'stop'; killTree(l.proc); }
   updateTask(id, { status: 'done', note: null });
+}
+
+
+// ---------- take over (human drives the session in a terminal) ----------
+
+interface Watch { path: string | null; offset: number; seen: boolean; missing: number; startedAt: number }
+const watches = new Map<string, Watch>();
+
+function startWatch(id: string): void {
+  const t = getTask(id)!;
+  const path = findTranscript(t.session_id);
+  watches.set(id, { path, offset: path ? statSync(path).size : 0, seen: false, missing: 0, startedAt: Date.now() });
+}
+
+/** Mirror what the human does in the terminal into the task log, so the board stays live. */
+function tailTranscript(id: string, w: Watch): void {
+  if (!w.path) {
+    w.path = findTranscript(getTask(id)!.session_id);
+    if (!w.path) return;
+  }
+  const r = readNewLines(w.path, w.offset);
+  w.offset = r.offset;
+  for (const line of r.lines) {
+    let e: any;
+    try { e = JSON.parse(line); } catch { continue; }
+    if (e.isSidechain || e.isMeta) continue;
+    if (e.type === 'assistant' && Array.isArray(e.message?.content)) {
+      addEvent(id, 'assistant', { message: { content: e.message.content } });
+    } else if (e.type === 'user') {
+      const c = e.message?.content;
+      const text = typeof c === 'string' ? c : Array.isArray(c) && !c.some((b: any) => b.type === 'tool_result')
+        ? c.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n') : '';
+      if (text.trim() && !text.startsWith('<')) addEvent(id, 'user_msg', { text });
+    }
+  }
+}
+
+function pollWatches(): void {
+  for (const [id, w] of watches) {
+    tailTranscript(id, w);
+    const alive = interactiveSessionAlive(getTask(id)!.session_id);
+    if (alive) { w.seen = true; w.missing = 0; continue; }
+    w.missing++;
+    const ended = w.seen ? w.missing >= 2 : Date.now() - w.startedAt > 90_000;
+    if (!ended) continue;
+    tailTranscript(id, w);
+    watches.delete(id);
+    note(id, 'Terminal session ended.');
+    updateTask(id, { status: 'needs-input', note: 'Terminal session ended. Hand back to the agent, move to review, or mark done.' });
+    notify(`${getTask(id)!.title}: terminal session ended`);
+  }
+}
+
+export async function takeOver(id: string): Promise<void> {
+  const t = getTask(id);
+  if (!t) throw new Error('no such task');
+  if (!t.worktree || !t.has_session) throw new Error('nothing to take over yet (the agent has not started)');
+  if (watches.has(id)) throw new Error('already taken over');
+  const l = live.get(id);
+  if (l) { l.killedFor = 'interrupt'; killTree(l.proc); await l.exited; }
+  updateTask(id, { status: 'human-driven', note: 'You are driving this session in a terminal.', retries: 0 });
+  note(id, 'You took over this session in a terminal. The agent is paused.');
+  startWatch(id);
+  openTerminal(takeoverCommand(t.worktree, t.session_id));
+}
+
+export function markReview(id: string): void {
+  if (watches.has(id)) throw new Error('terminal session still open');
+  updateTask(id, { status: 'review', note: null });
 }
 
 // ---------- scheduler and restart ----------
@@ -258,6 +330,8 @@ function reconcile(): void {
 
 export function start(): void {
   reconcile();
+  for (const t of listTasks()) if (t.status === 'human-driven') startWatch(t.id);
+  setInterval(pollWatches, 3000);
   setInterval(tick, 2000);
 }
 

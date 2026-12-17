@@ -10,7 +10,7 @@ mkdirSync(join(HOME, 'logs'), { recursive: true });
 
 export type Status =
   | 'queued' | 'running' | 'needs-input' | 'review' | 'done'
-  | 'interrupted' | 'blocked' | 'failed';
+  | 'interrupted' | 'blocked' | 'failed' | 'human-driven';
 
 export interface Task {
   id: string;

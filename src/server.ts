@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
-import { createTask, markDone, sendMessage, stopTask } from './manager.ts';
+import { createTask, markDone, markReview, sendMessage, stopTask, takeOver } from './manager.ts';
 
 export const PORT = Number(process.env.FOREMAN_PORT ?? 7777);
 // Host/Origin allowlist: stops DNS-rebinding and drive-by POSTs from web pages in your browser,
@@ -65,7 +65,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done))?$/);
+    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done|takeover|review))?$/);
     if (m) {
       const [, id, action] = m;
       if (!getTask(id)) return json(res, 404, { error: 'no such task' });
@@ -78,6 +78,8 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'POST' && action === 'stop') { stopTask(id); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && action === 'done') { markDone(id); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && action === 'takeover') { await takeOver(id); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && action === 'review') { markReview(id); return json(res, 200, { ok: true }); }
     }
 
     json(res, 404, { error: 'not found' });
