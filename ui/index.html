@@ -24,7 +24,7 @@
   .task:hover { background:#20242c; } .task.sel { background:#252b38; }
   .dot { width:9px; height:9px; border-radius:50%; margin-top:6px; flex:none; background:#555; }
   .s-running { background:#3b82f6; animation:pulse 1.4s infinite; } .s-needs-input { background:#f97316; } .s-review { background:#22c55e; }
-  .s-done { background:#555; } .s-failed { background:#ef4444; } .s-queued { background:#999; } .s-interrupted { background:#eab308; } .s-blocked { background:#a855f7; } .s-human-driven { background:#06b6d4; }
+  .s-done { background:#555; } .s-failed { background:#ef4444; } .s-queued { background:#999; } .s-interrupted { background:#eab308; } .s-blocked { background:#a855f7; } .s-human-driven { background:#06b6d4; } .s-waiting { background:#64748b; }
   @keyframes pulse { 50% { opacity:.35; } }
   .task .t { font-weight:500; } .task .m { color:var(--dim); font-size:12px; }
   main { display:flex; flex-direction:column; min-width:0; min-height:0; }
@@ -67,7 +67,7 @@
 </head>
 <body>
 <aside>
-  <header><h1>Foreman</h1><span id="need"></span><button id="perBtn" style="margin-left:auto;padding:3px 10px;font-size:12px">Personas</button></header>
+  <header><h1>Foreman</h1><span id="need"></span><span style="margin-left:auto"></span><button id="schBtn" style="padding:3px 10px;font-size:12px">Schedules</button><button id="perBtn" style="padding:3px 10px;font-size:12px">Personas</button></header>
   <form id="new">
     <textarea id="prompt" placeholder="What should an agent do? Rough is fine, planning will tighten it." required></textarea>
     <input id="repo" list="repos" placeholder="Repo (optional, auto-detected when planning)">
@@ -78,6 +78,21 @@
     </div>
     <div id="err" class="meta-line" style="color:#f87171"></div>
   </form>
+  <dialog id="schDlg">
+    <h3>Recurring tasks</h3>
+    <div class="meta-line" style="text-align:left">A new task is created each time one is due. A run is skipped while the previous one is still in flight, and a run missed while the Mac was off fires once on return.</div>
+    <div id="sch-list"></div>
+    <h3 style="margin-top:18px">New schedule</h3>
+    <label>What should the agent do each time?</label><textarea id="s-prompt" rows="4"></textarea>
+    <div class="row"><div><label>Repo</label><input id="s-repo" list="repos" placeholder="/path/to/repo"></div>
+      <div><label>Title (optional)</label><input id="s-title"></div></div>
+    <div class="row"><div><label>Cadence</label><select id="s-cad"><option value="daily">daily</option><option value="weekdays">weekdays</option><option value="hourly">hourly</option>
+      <option value="weekly:1">weekly (Mon)</option><option value="weekly:2">weekly (Tue)</option><option value="weekly:3">weekly (Wed)</option><option value="weekly:4">weekly (Thu)</option><option value="weekly:5">weekly (Fri)</option><option value="weekly:6">weekly (Sat)</option><option value="weekly:0">weekly (Sun)</option></select></div>
+      <div><label>At (local time)</label><input id="s-at" value="09:00"></div>
+      <div><label>Deliver</label><select id="s-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div></div>
+    <div id="s-err" class="meta-line" style="color:#f87171"></div>
+    <div class="row"><button class="primary" id="s-create">Create schedule</button><button id="s-close">Close</button></div>
+  </dialog>
   <dialog id="perDlg">
     <h3>Personas</h3>
     <div class="meta-line" style="text-align:left">Read-only experts that answer only from their own files. Task agents ask them through the foreman tools.</div>
@@ -100,6 +115,7 @@
     </div>
     <div id="p-q"></div>
     <label class="chk"><input type="checkbox" id="p-web"> <span>Allow web access (fetch, search, curl). Off by default: web content can carry hidden instructions.</span></label>
+    <label>Start after (optional): builds on the branch of the first one in the same repo</label><select id="p-deps" multiple size="3"></select>
     <label>Expert personas this agent may ask</label><div id="p-personas"></div>
     <label>Instructions for the agent (editable)</label>
     <textarea id="p-spec" rows="14"></textarea>
@@ -133,14 +149,14 @@ async function api(path, method = 'GET', body) {
   return j;
 }
 
-const ORDER = { 'human-driven': 0, 'needs-input': 0, review: 1, interrupted: 2, running: 3, blocked: 4, queued: 5, failed: 6, done: 7 };
+const ORDER = { waiting: 5, 'human-driven': 0, 'needs-input': 0, review: 1, interrupted: 2, running: 3, blocked: 4, queued: 5, failed: 6, done: 7 };
 const ago = (ts) => { const s = Math.round((Date.now() - ts) / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h'; };
 function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
 
 function renderList() {
   const list = $('#list'); list.replaceChildren();
   const inF = (t) => filter === 'all' || (filter === 'need' && ['needs-input', 'review', 'failed'].includes(t.status))
-    || (filter === 'run' && ['running', 'queued', 'interrupted', 'blocked', 'human-driven'].includes(t.status)) || (filter === 'done' && t.status === 'done');
+    || (filter === 'run' && ['waiting', 'running', 'queued', 'interrupted', 'blocked', 'human-driven'].includes(t.status)) || (filter === 'done' && t.status === 'done');
   const arr = [...tasks.values()].filter(inF).sort(filter === 'need' ? (a, b) => a.updated_at - b.updated_at
     : (a, b) => (ORDER[a.status] - ORDER[b.status]) || (b.updated_at - a.updated_at));
   const n = [...tasks.values()].filter((t) => t.status === 'needs-input' || t.status === 'review').length;
@@ -277,6 +293,7 @@ $('#new').onsubmit = async (ev) => {
     const first = document.createElement('option'); first.value = ''; first.textContent = p.repo ? '' : '— pick a repo —'; if (!p.repo) sel.append(first);
     for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
     sel.value = p.repo || ($('#repo').value && repoList.includes($('#repo').value) ? $('#repo').value : '');
+    $('#p-deps').replaceChildren(...[...tasks.values()].filter((t) => !['done', 'failed'].includes(t.status)).map((t) => { const o = document.createElement('option'); o.value = t.id; o.textContent = `${t.title} (${t.status})`; return o; }));
     $('#p-web').checked = !!p.web;
     $('#p-q').replaceChildren(...p.questions.map((q) => el('div', 'q', 'Open question: ' + q)));
     const personas = await api('/personas').catch(() => []);
@@ -293,7 +310,8 @@ $('#p-queue').onclick = async (e) => {
   e.preventDefault(); $('#p-err').textContent = '';
   try {
     await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value,
-      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value), allow_web: $('#p-web').checked });
+      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value), allow_web: $('#p-web').checked,
+      depends_on: [...$('#p-deps').selectedOptions].map((o) => o.value) });
     $('#planDlg').close();
   } catch (err) { $('#p-err').textContent = err.message; }
 };
@@ -301,6 +319,31 @@ $('#quickBtn').onclick = async () => {
   $('#err').textContent = '';
   try { await createFrom({ prompt: $('#prompt').value, repo: $('#repo').value, deliverable: 'branch' }); }
   catch (e) { $('#err').textContent = e.message; }
+};
+
+async function renderSchedules() {
+  const list = $('#sch-list'); list.replaceChildren();
+  const ss = await api('/schedules').catch(() => []);
+  if (!ss.length) list.append(el('div', 'meta-line', 'No schedules yet.'));
+  for (const sc of ss) {
+    const card = el('div', 'pcard'); const top = el('div');
+    top.append(el('span', 'name', sc.title), el('span', 'badge' + (sc.enabled ? '' : ' pending'), sc.enabled ? 'on' : 'paused'), el('span', 'badge', sc.cadence + (sc.cadence === 'hourly' ? '' : ' ' + sc.at)));
+    card.append(top, el('div', 'src', sc.repo), el('div', 'src', sc.last_run ? 'last run ' + new Date(sc.last_run).toLocaleString() : 'not run yet'));
+    const btns = el('div', 'btns');
+    const b = (label, fn) => { const x = el('button', '', label); x.onclick = async () => { try { await fn(); renderSchedules(); } catch (e) { alert(e.message); } }; btns.append(x); };
+    b('Run now', () => api(`/schedules/${sc.id}/run`, 'POST')); b(sc.enabled ? 'Pause' : 'Resume', () => api(`/schedules/${sc.id}/toggle`, 'POST'));
+    b('Delete', () => confirm('Delete this schedule? Tasks it already created stay.') ? api(`/schedules/${sc.id}/delete`, 'POST') : null);
+    card.append(btns); list.append(card);
+  }
+}
+$('#schBtn').onclick = () => { renderSchedules(); $('#schDlg').showModal(); };
+$('#s-close').onclick = (e) => { e.preventDefault(); $('#schDlg').close(); };
+$('#s-create').onclick = async (e) => {
+  e.preventDefault(); $('#s-err').textContent = '';
+  try {
+    await api('/schedules', 'POST', { prompt: $('#s-prompt').value, repo: $('#s-repo').value, title: $('#s-title').value, cadence: $('#s-cad').value, at: $('#s-at').value, deliverable: $('#s-deliv').value });
+    $('#s-prompt').value = ''; $('#s-title').value = ''; renderSchedules();
+  } catch (err) { $('#s-err').textContent = err.message; }
 };
 
 async function renderPersonas() {

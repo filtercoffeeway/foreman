@@ -39,3 +39,15 @@ Blocks appear in the task log. Tune with `~/.foreman/policy.json` (`extraDeny` r
 **This is defence in depth, not a sandbox.** In this Claude Code version Bash deny rules in settings are not enforced, so the hook is the
 only barrier for shell commands, and it matches command text. A script that opens a socket, or an unusual way of quoting a command, can get
 past it. Don't point autonomous agents at repos or machines you could not afford to have an agent misuse.
+
+## Dependencies and recurring tasks
+
+- **Start after**: when reviewing a task, pick tasks it depends on. It waits until they reach review or done, then starts from the branch of the
+  first dependency in the same repo, so the work stacks (its diff shows only its own changes).
+- **Schedules** (header button): hourly, daily, weekdays or weekly at a local time. A run is skipped while the previous run is still in flight;
+  a run missed while the Mac was off fires once when Foreman is back.
+
+## Development
+
+    npm test                     # guard rules and schedule logic
+    FOREMAN_HOME=/tmp/fh FOREMAN_PORT=7789 npm start    # throwaway instance for experiments

@@ -10,7 +10,7 @@ mkdirSync(join(HOME, 'logs'), { recursive: true });
 
 export type Status =
   | 'queued' | 'running' | 'needs-input' | 'review' | 'done'
-  | 'interrupted' | 'blocked' | 'failed' | 'human-driven';
+  | 'interrupted' | 'blocked' | 'failed' | 'human-driven' | 'waiting';
 
 export interface Task {
   id: string;
@@ -95,6 +95,8 @@ ensureColumn('tasks', 'escalation', 'TEXT');
 ensureColumn('tasks', 'persona_asks', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('tasks', 'allow_web', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('tasks', 'budget_usd', 'REAL');
+ensureColumn('tasks', 'depends_on', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('tasks', 'schedule_id', 'TEXT');
 db.exec(`
 CREATE TABLE IF NOT EXISTS personas (
   name TEXT PRIMARY KEY,

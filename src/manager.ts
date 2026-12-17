@@ -9,6 +9,7 @@ import { runTurn, killTree } from './runner.ts';
 import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
 import { statSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDue, listSchedules, markRun, getSchedule } from './schedule.ts';
 import { settingsFor, budgetOf, loadPolicy } from './policy.ts';
 import { refreshDue, appendNote, createPersona, getPersona, askPersona, knowledgeRoots, taskToken } from './personas.ts';
 
@@ -224,7 +225,7 @@ function recover(id: string, why: string): void {
 
 // ---------- public API ----------
 
-export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string; allow_web?: boolean; budget_usd?: number }): Task {
+export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string; allow_web?: boolean; budget_usd?: number; depends_on?: string[]; schedule_id?: string }): Task {
   const prompt = (i.prompt ?? '').trim();
   if (!prompt) throw new Error('prompt is required');
   const repo = repoRoot((i.repo ?? '').replace(/^~(?=\/|$)/, homedir()));
@@ -234,10 +235,13 @@ export function createTask(i: { prompt: string; repo: string; deliverable?: 'bra
   const personas = [...new Set((i.personas ?? []).map(String))];
   for (const n of personas) if (!getPersona(n)) throw new Error(`unknown persona: ${n}`);
   const model = i.model && /^[a-z0-9][a-z0-9._-]{1,60}$/.test(i.model) ? i.model : null;
+  const deps = [...new Set((i.depends_on ?? []).map(String))];
+  for (const d of deps) if (!getTask(d)) throw new Error(`unknown dependency task: ${d}`);
+  const startStatus = deps.length && !depsSatisfied(deps) ? 'waiting' : 'queued';
   db.prepare(
-    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,allow_web,budget_usd,created_at,updated_at)
-     VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?)`,
-  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), JSON.stringify(personas), model, i.allow_web ? 1 : 0, Number(i.budget_usd) > 0 ? Number(i.budget_usd) : null, now, now);
+    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,allow_web,budget_usd,depends_on,schedule_id,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', startStatus, randomUUID(), JSON.stringify(personas), model, i.allow_web ? 1 : 0, Number(i.budget_usd) > 0 ? Number(i.budget_usd) : null, JSON.stringify(deps), i.schedule_id ?? null, now, now);
   const t = getTask(id)!;
   bus.emit('task', t);
   tick();
@@ -452,9 +456,25 @@ export function personaCreate(taskId: string, i: { name: string; description: st
 
 // ---------- scheduler and restart ----------
 
+const depsOf = (t: Task): string[] => { try { return JSON.parse(t.depends_on) as string[]; } catch { return []; } };
+function depsSatisfied(ids: string[]): boolean {
+  return ids.every((d) => { const x = getTask(d); return !x || x.status === 'review' || x.status === 'done'; });
+}
+
+/** B builds on top of A's branch when A is in the same repo, so dependent work stacks. */
+function baseRefFor(t: Task): string {
+  for (const d of depsOf(t)) {
+    const x = getTask(d);
+    if (x && x.repo === t.repo && x.branch) return x.branch;
+  }
+  return 'HEAD';
+}
+
 function begin(t: Task): void {
   try {
-    const wt = createWorktree(t.repo, t.id);
+    const base = baseRefFor(t);
+    if (base !== 'HEAD') addEvent(t.id, 'note', { text: `Starting from the branch of the task it depends on (${base}).` });
+    const wt = createWorktree(t.repo, t.id, base);
     const u = updateTask(t.id, { worktree: wt.path, branch: wt.branch, base_sha: wt.base });
     startTurn(t.id, initialPrompt(u), false);
   } catch (e) {
@@ -462,8 +482,33 @@ function begin(t: Task): void {
   }
 }
 
+export function runSchedule(id: string): Task {
+  const sc = getSchedule(id);
+  if (!sc) throw new Error('no such schedule');
+  markRun(id);
+  return createTask({ prompt: sc.prompt, repo: sc.repo, deliverable: sc.deliverable, title: `↻ ${sc.title}`, personas: JSON.parse(sc.personas), allow_web: !!sc.allow_web, schedule_id: id });
+}
+
+function fireSchedules(): void {
+  const now = new Date();
+  for (const sc of listSchedules()) {
+    if (!isDue(sc, now)) continue;
+    // don't pile up runs: skip while the previous run is still in flight
+    const busy = listTasks().some((t) => t.schedule_id === sc.id && ['waiting', 'queued', 'running', 'interrupted', 'blocked', 'human-driven'].includes(t.status));
+    if (busy) continue;
+    try { runSchedule(sc.id); } catch (e) { console.error(`schedule ${sc.id} failed:`, (e as Error).message); markRun(sc.id); }
+  }
+}
+
 function tick(): void {
   const now = Date.now();
+  for (const t of listTasks()) {
+    if (t.status !== 'waiting') continue;
+    const deps = depsOf(t);
+    const failed = deps.map((d) => getTask(d)).find((x) => x && x.status === 'failed');
+    if (failed) updateTask(t.id, { status: 'needs-input', note: `Dependency "${failed.title}" failed. Hand back to start anyway, or discard.` });
+    else if (depsSatisfied(deps)) updateTask(t.id, { status: 'queued' });
+  }
   for (const t of listTasks()) {
     if (live.size >= MAX_CONCURRENT) break;
     if (t.status === 'queued') begin(t);
@@ -500,6 +545,8 @@ export function start(): void {
   for (const t of listTasks()) if (t.status === 'human-driven') startWatch(t.id);
   setInterval(pollWatches, 3000);
   setInterval(tick, 2000);
+  setInterval(fireSchedules, 30_000);
+  fireSchedules();
 }
 
 export function shutdown(): void {

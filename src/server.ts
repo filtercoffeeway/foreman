@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addEvent, bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
 import { listRepos, planTask } from './intake.ts';
-import { createTask, discardTask, markDone, markReview, mergeTask, prTask, raiseBudget, sendMessage, stopTask, takeOver } from './manager.ts';
+import { createTask, discardTask, markDone, markReview, mergeTask, prTask, raiseBudget, runSchedule, sendMessage, stopTask, takeOver } from './manager.ts';
 import { diffInfo } from './git.ts';
+import { createSchedule, deleteSchedule, getSchedule, listSchedules, setScheduleEnabled } from './schedule.ts';
+import { repoRoot } from './worktree.ts';
 import { approvePersona, askPersona, createPersona, deletePersona, getPersona, listPersonas, readNotes, refreshPersona, verifyToken, writeNotes } from './personas.ts';
 import { personaAsk, personaCreate, personaList } from './manager.ts';
 
@@ -60,6 +62,23 @@ const server = http.createServer(async (req, res) => {
       return json(res, 404, { error: 'unknown internal call' });
     }
 
+    // ---- schedules (UI) ----
+    if (path === '/api/schedules' && req.method === 'GET') return json(res, 200, listSchedules());
+    if (path === '/api/schedules' && req.method === 'POST') {
+      const b = await readBody(req);
+      const personas = Array.isArray(b.personas) ? b.personas.map(String) : [];
+      for (const n of personas) if (!getPersona(n)) throw new Error(`unknown persona: ${n}`);
+      return json(res, 201, createSchedule({ title: b.title, prompt: b.prompt, repo: repoRoot(String(b.repo ?? '').replace(/^~(?=\/|$)/, process.env.HOME ?? '')), deliverable: b.deliverable, cadence: String(b.cadence ?? ''), at: b.at, personas: JSON.stringify(personas), allow_web: b.allow_web ? 1 : 0 }));
+    }
+    const sm = path.match(/^\/api\/schedules\/([0-9a-f]{8})\/(toggle|delete|run)$/);
+    if (sm && req.method === 'POST') {
+      const sc = getSchedule(sm[1]);
+      if (!sc) return json(res, 404, { error: 'no such schedule' });
+      if (sm[2] === 'toggle') { setScheduleEnabled(sc.id, !sc.enabled); return json(res, 200, { ok: true }); }
+      if (sm[2] === 'delete') { deleteSchedule(sc.id); return json(res, 200, { ok: true }); }
+      return json(res, 201, runSchedule(sc.id));
+    }
+
     // ---- personas (UI) ----
     if (path === '/api/personas' && req.method === 'GET') return json(res, 200, listPersonas());
     if (path === '/api/personas' && req.method === 'POST') {
@@ -95,7 +114,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && path === '/api/tasks') {
       const b = await readBody(req);
-      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model, allow_web: !!b.allow_web, budget_usd: b.budget_usd }));
+      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model, allow_web: !!b.allow_web, budget_usd: b.budget_usd, depends_on: Array.isArray(b.depends_on) ? b.depends_on : [] }));
     }
 
     if (req.method === 'GET' && path === '/api/stream') {

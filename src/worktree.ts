@@ -11,10 +11,10 @@ export function repoRoot(path: string): string {
 }
 
 /** One worktree + branch per task, so parallel agents never touch each other's files. */
-export function createWorktree(repo: string, taskId: string): { path: string; branch: string; base: string } {
+export function createWorktree(repo: string, taskId: string, baseRef = 'HEAD'): { path: string; branch: string; base: string } {
   const path = join(HOME, 'worktrees', taskId);
   const branch = `foreman/${taskId}`;
-  execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', branch, path, 'HEAD'], { stdio: 'pipe' });
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-b', branch, path, baseRef], { stdio: 'pipe' });
   const base = execFileSync('git', ['-C', path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   return { path, branch, base };
 }
