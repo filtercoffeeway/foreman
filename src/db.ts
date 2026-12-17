@@ -23,6 +23,8 @@ export interface Task {
   has_session: number; // 1 once claude has created the session (so --resume is valid)
   worktree: string | null;
   branch: string | null;
+  base_sha: string | null;
+  pr_url: string | null;
   pid: number | null;
   retries: number;
   blocked_until: number | null;
@@ -75,6 +77,14 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_task ON events(task_id, id);
 `);
+
+/** Tiny forward-only migrations: add a column if the table predates it. */
+export function ensureColumn(table: string, column: string, ddl: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as unknown as { name: string }[];
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+ensureColumn('tasks', 'base_sha', 'TEXT');
+ensureColumn('tasks', 'pr_url', 'TEXT');
 
 export function getTask(id: string): Task | undefined {
   return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as unknown as Task | undefined;

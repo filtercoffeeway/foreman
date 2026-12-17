@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
 import { createWorktree, repoRoot } from './worktree.ts';
+import { mergeLocal, createPR, removeWorktree } from './git.ts';
+import { execFileSync as execSync } from 'node:child_process';
 import { runTurn, killTree } from './runner.ts';
 import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
 import { statSync } from 'node:fs';
@@ -35,13 +37,25 @@ const live = new Map<string, Live>();
 
 // ---------- helpers ----------
 
-function notify(msg: string): void {
+const URL_BASE = `http://127.0.0.1:${process.env.FOREMAN_PORT ?? 7777}`;
+let notifier: string | null | undefined;
+function findNotifier(): string | null {
+  if (notifier !== undefined) return notifier;
+  try { notifier = execSync('which', ['terminal-notifier'], { encoding: 'utf8' }).trim() || null; } catch { notifier = null; }
+  return notifier;
+}
+
+/** Native notification; with terminal-notifier, clicking it opens that task in the UI. */
+function notify(msg: string, taskId?: string): void {
   if (!NOTIFY) return;
-  spawn(
-    'osascript',
-    ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Foreman"', '-e', 'end run', msg],
-    { stdio: 'ignore' },
-  ).on('error', () => {});
+  const tn = findNotifier();
+  if (tn) {
+    const args = ['-title', 'Foreman', '-message', msg, '-sound', 'default'];
+    if (taskId) args.push('-open', `${URL_BASE}/#task/${taskId}`, '-group', `foreman-${taskId}`);
+    spawn(tn, args, { stdio: 'ignore' }).on('error', () => {});
+    return;
+  }
+  spawn('osascript', ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Foreman"', '-e', 'end run', msg], { stdio: 'ignore' }).on('error', () => {});
 }
 
 function note(id: string, text: string): void {
@@ -135,13 +149,14 @@ function onExit(id: string, l: Live, code: number | null, stderr: string): void 
 
   if (l.gotResult && !l.isError) {
     const done = /FOREMAN_STATUS:\s*DONE/.test(l.finalText);
-    updateTask(id, { status: done ? 'review' : 'needs-input', retries: 0, note: null });
-    notify(`${getTask(id)!.title}: ${done ? 'ready for review' : 'needs your input'}`);
+    const pr = l.finalText.match(/https:\/\/github\.com\/[^\s)>\]]+\/pull\/\d+/)?.[0];
+    updateTask(id, { status: done ? 'review' : 'needs-input', retries: 0, note: null, ...(pr ? { pr_url: pr } : {}) });
+    notify(`${getTask(id)!.title}: ${done ? 'ready for review' : 'needs your input'}`, id);
     return;
   }
   if (l.gotResult && l.subtype === 'error_max_turns') {
     updateTask(id, { status: 'needs-input', note: `Hit the ${MAX_TURNS}-turn cap` });
-    notify(`${getTask(id)!.title}: hit the turn cap`);
+    notify(`${getTask(id)!.title}: hit the turn cap`, id);
     return;
   }
   if (l.rateLimitedUntil && l.rateLimitedUntil > Date.now()) {
@@ -157,7 +172,7 @@ function recover(id: string, why: string): void {
   const retries = t.retries + 1;
   if (retries > MAX_RETRIES) {
     updateTask(id, { status: 'needs-input', note: `Auto-resume failed ${MAX_RETRIES} times (${why}). Take a look.` });
-    notify(`${t.title}: could not recover`);
+    notify(`${t.title}: could not recover`, id);
     return;
   }
   updateTask(id, { status: 'interrupted', retries, note: `Interrupted (${why}); resuming (attempt ${retries}/${MAX_RETRIES})` });
@@ -265,7 +280,7 @@ function pollWatches(): void {
     watches.delete(id);
     note(id, 'Terminal session ended.');
     updateTask(id, { status: 'needs-input', note: 'Terminal session ended. Hand back to the agent, move to review, or mark done.' });
-    notify(`${getTask(id)!.title}: terminal session ended`);
+    notify(`${getTask(id)!.title}: terminal session ended`, id);
   }
 }
 
@@ -282,6 +297,40 @@ export async function takeOver(id: string): Promise<void> {
   openTerminal(takeoverCommand(t.worktree, t.session_id));
 }
 
+async function stopLive(id: string): Promise<void> {
+  const l = live.get(id);
+  if (l) { l.killedFor = 'stop'; killTree(l.proc); await l.exited; }
+}
+
+export async function mergeTask(id: string): Promise<{ into: string }> {
+  const t = getTask(id)!;
+  if (watches.has(id)) throw new Error('terminal session still open');
+  await stopLive(id);
+  const r = mergeLocal(t);
+  removeWorktree(t, 'safe');
+  updateTask(id, { status: 'done', note: `Merged into ${r.into}` });
+  note(id, `Merged ${t.branch} into ${r.into}.`);
+  return r;
+}
+
+export async function prTask(id: string): Promise<string> {
+  const t = getTask(id)!;
+  if (t.pr_url) return t.pr_url;
+  const url = createPR(t);
+  updateTask(id, { pr_url: url });
+  note(id, `Opened PR: ${url}`);
+  return url;
+}
+
+export async function discardTask(id: string): Promise<void> {
+  const t = getTask(id)!;
+  watches.delete(id);
+  await stopLive(id);
+  removeWorktree(t, 'force');
+  updateTask(id, { status: 'done', note: 'Discarded (worktree and branch removed)' });
+  note(id, 'Discarded: worktree and branch removed.');
+}
+
 export function markReview(id: string): void {
   if (watches.has(id)) throw new Error('terminal session still open');
   updateTask(id, { status: 'review', note: null });
@@ -292,7 +341,7 @@ export function markReview(id: string): void {
 function begin(t: Task): void {
   try {
     const wt = createWorktree(t.repo, t.id);
-    const u = updateTask(t.id, { worktree: wt.path, branch: wt.branch });
+    const u = updateTask(t.id, { worktree: wt.path, branch: wt.branch, base_sha: wt.base });
     startTurn(t.id, initialPrompt(u), false);
   } catch (e) {
     updateTask(t.id, { status: 'failed', note: `Could not create worktree: ${(e as Error).message}` });
