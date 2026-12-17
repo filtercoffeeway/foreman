@@ -1,0 +1,12 @@
+{
+  "name": "foreman",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Taskmaster for Claude Code agents: add tasks, agents run in git worktrees, steer them from one UI.",
+  "scripts": {
+    "start": "node src/main.ts",
+    "dev": "node --watch src/main.ts"
+  },
+  "engines": { "node": ">=24" }
+}

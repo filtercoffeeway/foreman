@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Foreman</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; --bg:#14161a; --panel:#1b1e24; --line:#2a2e37; --text:#e6e8ec; --dim:#8b92a0; --accent:#6ea8fe; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; background:var(--bg); color:var(--text); height:100vh; display:grid; grid-template-columns:340px 1fr; }
+  aside { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  header { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; }
+  header h1 { font-size:15px; margin:0; letter-spacing:.3px; }
+  #need { background:#c2410c; color:#fff; border-radius:10px; padding:1px 8px; font-size:12px; display:none; }
+  form#new { padding:12px 16px; border-bottom:1px solid var(--line); display:grid; gap:8px; }
+  textarea, input, select, button { font:inherit; color:var(--text); background:#0f1114; border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
+  textarea { resize:vertical; min-height:64px; }
+  button { cursor:pointer; background:#23283a; }
+  button.primary { background:var(--accent); color:#0b1220; border-color:var(--accent); font-weight:600; }
+  button:hover { filter:brightness(1.15); }
+  .row { display:flex; gap:8px; } .row > * { flex:1; min-width:0; }
+  #list { overflow:auto; flex:1; }
+  .task { padding:10px 16px; border-bottom:1px solid var(--line); cursor:pointer; display:flex; gap:10px; align-items:flex-start; }
+  .task:hover { background:#20242c; } .task.sel { background:#252b38; }
+  .dot { width:9px; height:9px; border-radius:50%; margin-top:6px; flex:none; background:#555; }
+  .s-running { background:#3b82f6; animation:pulse 1.4s infinite; } .s-needs-input { background:#f97316; } .s-review { background:#22c55e; }
+  .s-done { background:#555; } .s-failed { background:#ef4444; } .s-queued { background:#999; } .s-interrupted { background:#eab308; } .s-blocked { background:#a855f7; }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .task .t { font-weight:500; } .task .m { color:var(--dim); font-size:12px; }
+  main { display:flex; flex-direction:column; min-width:0; min-height:0; }
+  #head { padding:14px 20px; border-bottom:1px solid var(--line); }
+  #head h2 { margin:0 0 4px; font-size:16px; }
+  #head .meta { color:var(--dim); font-size:12px; display:flex; flex-wrap:wrap; gap:4px 14px; }
+  #head .note { color:#fbbf24; margin-top:6px; }
+  #head .actions { margin-top:10px; display:flex; gap:8px; }
+  #log { flex:1; overflow:auto; padding:16px 20px; display:flex; flex-direction:column; gap:8px; }
+  .msg { white-space:pre-wrap; word-break:break-word; padding:8px 12px; border-radius:8px; max-width:900px; }
+  .msg.assistant { background:#1f2430; } .msg.user { background:#243247; align-self:flex-end; }
+  .tool { color:var(--dim); font:12px ui-monospace, Menlo, monospace; white-space:pre-wrap; word-break:break-all; }
+  .meta-line { color:var(--dim); font-size:12px; text-align:center; }
+  #reply { border-top:1px solid var(--line); padding:12px 20px; display:flex; gap:8px; }
+  #reply textarea { flex:1; min-height:44px; max-height:160px; }
+  .empty { margin:auto; color:var(--dim); }
+</style>
+</head>
+<body>
+<aside>
+  <header><h1>Foreman</h1><span id="need"></span></header>
+  <form id="new">
+    <textarea id="prompt" placeholder="What should an agent do?" required></textarea>
+    <input id="repo" list="repos" placeholder="Repo path, e.g. ~/Documents/projects/foo" required>
+    <datalist id="repos"></datalist>
+    <div class="row">
+      <select id="deliverable"><option value="branch">Deliver: branch</option><option value="pr">Deliver: PR</option></select>
+      <button class="primary" type="submit">Add task</button>
+    </div>
+    <div id="err" class="meta-line" style="color:#f87171"></div>
+  </form>
+  <div id="list"></div>
+</aside>
+<main>
+  <div id="head"><div class="empty">Select or add a task</div></div>
+  <div id="log"></div>
+  <form id="reply" hidden>
+    <textarea id="text" placeholder="Steer the agent… (Enter to send, Shift+Enter for newline)"></textarea>
+    <button class="primary" type="submit">Send</button>
+  </form>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const tasks = new Map();
+const evCache = new Map(); // task id -> events[]
+let sel = null;
+
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+const ORDER = { 'needs-input': 0, review: 1, interrupted: 2, running: 3, blocked: 4, queued: 5, failed: 6, done: 7 };
+const ago = (ts) => { const s = Math.round((Date.now() - ts) / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h'; };
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+function renderList() {
+  const list = $('#list'); list.replaceChildren();
+  const arr = [...tasks.values()].sort((a, b) => (ORDER[a.status] - ORDER[b.status]) || (b.updated_at - a.updated_at));
+  for (const t of arr) {
+    const row = el('div', 'task' + (t.id === sel ? ' sel' : ''));
+    row.append(el('div', 'dot s-' + t.status));
+    const body = el('div'); body.append(el('div', 't', t.title), el('div', 'm', `${t.status} · ${t.deliverable} · ${ago(t.updated_at)} ago`));
+    row.append(body); row.onclick = () => select(t.id); list.append(row);
+  }
+  const n = arr.filter((t) => t.status === 'needs-input' || t.status === 'review').length;
+  $('#need').style.display = n ? '' : 'none'; $('#need').textContent = n + ' need you';
+  document.title = (n ? `(${n}) ` : '') + 'Foreman';
+}
+
+function renderHead() {
+  const h = $('#head'); h.replaceChildren();
+  const t = tasks.get(sel);
+  if (!t) { h.append(el('div', 'empty', 'Select or add a task')); $('#reply').hidden = true; return; }
+  h.append(el('h2', '', t.title));
+  h.append(el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}`));
+  if (t.note) h.append(el('div', 'note', t.note));
+  const a = el('div', 'actions');
+  const stop = el('button', '', 'Stop'); stop.onclick = () => api(`/tasks/${t.id}/stop`, 'POST');
+  const done = el('button', '', 'Mark done'); done.onclick = () => api(`/tasks/${t.id}/done`, 'POST');
+  const cp = el('button', '', 'Copy terminal command');
+  cp.onclick = () => navigator.clipboard.writeText(`cd '${t.worktree}' && claude --resume ${t.session_id}`);
+  a.append(stop, done, cp); h.append(a);
+  $('#reply').hidden = t.status === 'queued';
+}
+
+function renderEvent(e) {
+  let d; try { d = JSON.parse(e.data); } catch { return []; }
+  const out = [];
+  if (e.type === 'assistant') {
+    for (const b of d.message?.content ?? []) {
+      if (b.type === 'text' && b.text.trim()) out.push(el('div', 'msg assistant', b.text));
+      if (b.type === 'tool_use') {
+        const i = b.input ?? {};
+        out.push(el('div', 'tool', `▸ ${b.name}  ${i.command ?? i.file_path ?? i.pattern ?? i.url ?? JSON.stringify(i).slice(0, 140)}`));
+      }
+    }
+  } else if (e.type === 'user_msg') out.push(el('div', 'msg user', d.text));
+  else if (e.type === 'note') out.push(el('div', 'meta-line', d.text));
+  else if (e.type === 'result') out.push(el('div', 'meta-line', `turn finished${d.is_error ? ' (' + d.subtype + ')' : ''} · $${(d.total_cost_usd ?? 0).toFixed(3)}`));
+  return out;
+}
+
+function appendEvent(e) {
+  const log = $('#log');
+  const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 40;
+  for (const n of renderEvent(e)) log.append(n);
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+async function select(id) {
+  sel = id; renderList(); renderHead();
+  $('#log').replaceChildren();
+  if (!evCache.has(id)) evCache.set(id, await api(`/tasks/${id}/events`));
+  if (sel !== id) return;
+  for (const e of evCache.get(id)) appendEvent(e);
+  $('#log').scrollTop = $('#log').scrollHeight;
+}
+
+$('#new').onsubmit = async (ev) => {
+  ev.preventDefault(); $('#err').textContent = '';
+  try {
+    const t = await api('/tasks', 'POST', { prompt: $('#prompt').value, repo: $('#repo').value, deliverable: $('#deliverable').value });
+    const known = JSON.parse(localStorage.repos ?? '[]'); localStorage.repos = JSON.stringify([...new Set([$('#repo').value, ...known])].slice(0, 20));
+    loadRepos(); $('#prompt').value = ''; tasks.set(t.id, t); select(t.id);
+  } catch (e) { $('#err').textContent = e.message; }
+};
+function loadRepos() { $('#repos').replaceChildren(...JSON.parse(localStorage.repos ?? '[]').map((r) => { const o = document.createElement('option'); o.value = r; return o; })); }
+
+async function sendReply() {
+  const text = $('#text').value.trim(); if (!text || !sel) return;
+  $('#text').value = '';
+  try { await api(`/tasks/${sel}/message`, 'POST', { text }); } catch (e) { alert(e.message); }
+}
+$('#reply').onsubmit = (e) => { e.preventDefault(); sendReply(); };
+$('#text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendReply(); } };
+
+(async () => {
+  loadRepos();
+  for (const t of await api('/tasks')) tasks.set(t.id, t);
+  renderList();
+  const es = new EventSource('/api/stream');
+  es.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    if (d.kind === 'task') { tasks.set(d.task.id, d.task); renderList(); if (d.task.id === sel) renderHead(); }
+    else if (d.kind === 'event') {
+      const c = evCache.get(d.event.task_id); if (c) c.push(d.event);
+      if (d.event.task_id === sel) appendEvent(d.event);
+    }
+  };
+  setInterval(renderList, 30000);
+  const first = [...tasks.values()].sort((a, b) => (ORDER[a.status] - ORDER[b.status]))[0];
+  if (first) select(first.id);
+})();
+</script>
+</body>
+</html>

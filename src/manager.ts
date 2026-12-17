@@ -1,0 +1,270 @@
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
+import { createWorktree, repoRoot } from './worktree.ts';
+import { runTurn, killTree } from './runner.ts';
+
+const MAX_CONCURRENT = Number(process.env.FOREMAN_MAX_CONCURRENT ?? 3);
+const MAX_RETRIES = 3;
+const MAX_TURNS = Number(process.env.FOREMAN_MAX_TURNS ?? 200);
+const NOTIFY = process.env.FOREMAN_NO_NOTIFY !== '1';
+
+const SYSTEM_APPEND = [
+  'You are running as an autonomous Foreman task inside an isolated git worktree. Work independently and do not wait for confirmation.',
+  'If you are genuinely blocked or need a decision from the user, ask one concise question and stop.',
+  'The very last line of your final message of each turn must be exactly `FOREMAN_STATUS: DONE` if the task is complete,',
+  'or `FOREMAN_STATUS: QUESTION` if you need the user to respond.',
+].join(' ');
+
+interface Live {
+  proc: ChildProcess;
+  lastEventAt: number;
+  killedFor: null | 'interrupt' | 'stop' | 'shutdown';
+  gotResult: boolean;
+  isError: boolean;
+  subtype: string;
+  finalText: string;
+  rateLimitedUntil: number | null;
+  exited: Promise<void>;
+  markExited: () => void;
+}
+const live = new Map<string, Live>();
+
+// ---------- helpers ----------
+
+function notify(msg: string): void {
+  if (!NOTIFY) return;
+  spawn(
+    'osascript',
+    ['-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title "Foreman"', '-e', 'end run', msg],
+    { stdio: 'ignore' },
+  ).on('error', () => {});
+}
+
+function note(id: string, text: string): void {
+  addEvent(id, 'note', { text });
+}
+
+function initialPrompt(t: Task): string {
+  const how =
+    t.deliverable === 'pr'
+      ? `When finished: commit your work, push branch \`${t.branch}\`, and open a pull request with \`gh pr create\`. Report the PR URL.`
+      : `When finished: commit your work on the current branch (\`${t.branch}\`). Do not push.`;
+  return `${t.prompt}\n\n---\n${how}`;
+}
+
+const resumePrompt = (why: string): string =>
+  `Your session was interrupted (${why}). Inspect the current state of the worktree (git status, running processes, partial output) ` +
+  `before doing anything, then continue the task from where you left off. Do not redo work that is already complete.`;
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+// Keep the Mac awake (idle + system sleep on AC) only while an agent is running.
+let caffeinate: ChildProcess | null = null;
+function syncPower(): void {
+  if (live.size > 0 && !caffeinate) {
+    caffeinate = spawn('caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' });
+    caffeinate.on('exit', () => { caffeinate = null; });
+    caffeinate.on('error', () => { caffeinate = null; });
+  } else if (live.size === 0 && caffeinate) {
+    caffeinate.kill();
+    caffeinate = null;
+  }
+}
+
+// ---------- turn lifecycle ----------
+
+function startTurn(id: string, prompt: string, resume: boolean): void {
+  if (live.has(id)) return;
+  const t = getTask(id)!;
+  updateTask(id, { status: 'running', note: null, blocked_until: null });
+
+  let markExited!: () => void;
+  const exited = new Promise<void>((r) => { markExited = r; });
+  const l: Live = {
+    proc: null as unknown as ChildProcess,
+    lastEventAt: Date.now(), killedFor: null, gotResult: false, isError: false,
+    subtype: '', finalText: '', rateLimitedUntil: null, exited, markExited,
+  };
+
+  const handle = runTurn(
+    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: SYSTEM_APPEND },
+    (ev) => {
+      l.lastEventAt = Date.now();
+      if (ev.type === 'system' && ev.subtype === 'init' && !getTask(id)!.has_session) updateTask(id, { has_session: 1 });
+      if (ev.type === 'result') {
+        l.gotResult = true;
+        l.isError = !!ev.is_error;
+        l.subtype = String(ev.subtype ?? '');
+        l.finalText = String(ev.result ?? '');
+        updateTask(id, { cost: getTask(id)!.cost + Number(ev.total_cost_usd ?? 0) });
+      }
+      if (ev.type === 'rate_limit_event') {
+        const info = ev.rate_limit_info ?? {};
+        if (!String(info.status ?? 'allowed').startsWith('allowed') && info.resetsAt) l.rateLimitedUntil = info.resetsAt * 1000;
+      }
+      addEvent(id, String(ev.type ?? 'unknown'), ev);
+    },
+  );
+  l.proc = handle.proc;
+  live.set(id, l);
+  updateTask(id, { pid: handle.proc.pid ?? null });
+  syncPower();
+
+  handle.done.then((r) => onExit(id, l, r.code, r.stderr));
+}
+
+function onExit(id: string, l: Live, code: number | null, stderr: string): void {
+  live.delete(id);
+  syncPower();
+  l.markExited();
+  updateTask(id, { pid: null });
+
+  switch (l.killedFor) {
+    case 'interrupt': return; // sendMessage() starts the next turn
+    case 'shutdown': return; // stays 'running' so reconcile() resumes it on next start
+    case 'stop':
+      updateTask(id, { status: 'needs-input', note: 'Stopped by you' });
+      return;
+  }
+
+  if (l.gotResult && !l.isError) {
+    const done = /FOREMAN_STATUS:\s*DONE/.test(l.finalText);
+    updateTask(id, { status: done ? 'review' : 'needs-input', retries: 0, note: null });
+    notify(`${getTask(id)!.title}: ${done ? 'ready for review' : 'needs your input'}`);
+    return;
+  }
+  if (l.gotResult && l.subtype === 'error_max_turns') {
+    updateTask(id, { status: 'needs-input', note: `Hit the ${MAX_TURNS}-turn cap` });
+    notify(`${getTask(id)!.title}: hit the turn cap`);
+    return;
+  }
+  if (l.rateLimitedUntil && l.rateLimitedUntil > Date.now()) {
+    updateTask(id, { status: 'blocked', blocked_until: l.rateLimitedUntil, note: 'Usage limit reached; resumes automatically' });
+    return;
+  }
+  recover(id, `claude exited with code ${code}${stderr ? `: ${stderr.trim().slice(-200)}` : ''}`);
+}
+
+/** Auto-resume after an unexpected interruption, with exponential backoff and a retry cap. */
+function recover(id: string, why: string): void {
+  const t = getTask(id)!;
+  const retries = t.retries + 1;
+  if (retries > MAX_RETRIES) {
+    updateTask(id, { status: 'needs-input', note: `Auto-resume failed ${MAX_RETRIES} times (${why}). Take a look.` });
+    notify(`${t.title}: could not recover`);
+    return;
+  }
+  updateTask(id, { status: 'interrupted', retries, note: `Interrupted (${why}); resuming (attempt ${retries}/${MAX_RETRIES})` });
+  note(id, `Interrupted: ${why}. Auto-resume ${retries}/${MAX_RETRIES}.`);
+  setTimeout(() => {
+    const cur = getTask(id);
+    if (cur && cur.status === 'interrupted' && !live.has(id)) startTurn(id, resumePrompt(why), !!cur.has_session);
+  }, Math.min(2000 * 2 ** (retries - 1), 30_000));
+}
+
+// ---------- public API ----------
+
+export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string }): Task {
+  const prompt = (i.prompt ?? '').trim();
+  if (!prompt) throw new Error('prompt is required');
+  const repo = repoRoot((i.repo ?? '').replace(/^~(?=\/|$)/, homedir()));
+  const id = randomUUID().slice(0, 8);
+  const now = Date.now();
+  const title = (i.title?.trim() || prompt.split('\n')[0]).slice(0, 80);
+  db.prepare(
+    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,created_at,updated_at)
+     VALUES (?,?,?,?,?,'queued',?,?,?)`,
+  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), now, now);
+  const t = getTask(id)!;
+  bus.emit('task', t);
+  tick();
+  return t;
+}
+
+/** Steer: interrupt the agent if it is mid-turn, then resume its session with your message. */
+export async function sendMessage(id: string, text: string): Promise<void> {
+  const t = getTask(id);
+  if (!t) throw new Error('no such task');
+  if (!text.trim()) throw new Error('empty message');
+  if (t.status === 'queued') throw new Error('task has not started yet');
+  addEvent(id, 'user_msg', { text });
+  const l = live.get(id);
+  if (l) {
+    l.killedFor = 'interrupt';
+    killTree(l.proc);
+    await l.exited;
+  }
+  updateTask(id, { retries: 0 });
+  startTurn(id, text, !!getTask(id)!.has_session);
+}
+
+export function stopTask(id: string): void {
+  const l = live.get(id);
+  if (!l) return;
+  l.killedFor = 'stop';
+  killTree(l.proc);
+}
+
+export function markDone(id: string): void {
+  const l = live.get(id);
+  if (l) { l.killedFor = 'stop'; killTree(l.proc); }
+  updateTask(id, { status: 'done', note: null });
+}
+
+// ---------- scheduler and restart ----------
+
+function begin(t: Task): void {
+  try {
+    const wt = createWorktree(t.repo, t.id);
+    const u = updateTask(t.id, { worktree: wt.path, branch: wt.branch });
+    startTurn(t.id, initialPrompt(u), false);
+  } catch (e) {
+    updateTask(t.id, { status: 'failed', note: `Could not create worktree: ${(e as Error).message}` });
+  }
+}
+
+function tick(): void {
+  const now = Date.now();
+  for (const t of listTasks()) {
+    if (live.size >= MAX_CONCURRENT) break;
+    if (t.status === 'queued') begin(t);
+    else if (t.status === 'blocked' && t.blocked_until && t.blocked_until <= now && !live.has(t.id)) {
+      startTurn(t.id, resumePrompt('the usage limit was reached and has now reset'), !!t.has_session);
+    }
+  }
+}
+
+/** After a daemon restart: resume everything that was mid-flight. */
+function reconcile(): void {
+  for (const t of listTasks()) {
+    if (t.status !== 'running' && t.status !== 'interrupted') continue;
+    // A crashed daemon can leave an orphaned claude behind; two writers on one session would corrupt it.
+    if (t.pid && pidAlive(t.pid)) {
+      try {
+        const cmd = execFileSync('ps', ['-p', String(t.pid), '-o', 'command='], { encoding: 'utf8' });
+        if (cmd.includes(t.session_id)) process.kill(-t.pid, 'SIGTERM');
+      } catch { /* gone */ }
+    }
+    updateTask(t.id, { pid: null });
+    note(t.id, 'Foreman restarted; resuming this task.');
+    if (t.has_session) startTurn(t.id, resumePrompt('Foreman restarted'), true);
+    else startTurn(t.id, initialPrompt(t), false);
+  }
+}
+
+export function start(): void {
+  reconcile();
+  setInterval(tick, 2000);
+}
+
+export function shutdown(): void {
+  for (const l of live.values()) {
+    l.killedFor = 'shutdown';
+    killTree(l.proc);
+  }
+  caffeinate?.kill();
+}
