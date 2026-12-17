@@ -1,7 +1,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
+import { HOME as HOME_DIR, db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
 import { createWorktree, repoRoot } from './worktree.ts';
 import { mergeLocal, createPR, removeWorktree } from './git.ts';
 import { execFileSync as execSync } from 'node:child_process';
@@ -9,6 +9,7 @@ import { runTurn, killTree } from './runner.ts';
 import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
 import { statSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { settingsFor, budgetOf, loadPolicy } from './policy.ts';
 import { refreshDue, appendNote, createPersona, getPersona, askPersona, knowledgeRoots, taskToken } from './personas.ts';
 
 const MAX_CONCURRENT = Number(process.env.FOREMAN_MAX_CONCURRENT ?? 3);
@@ -121,6 +122,12 @@ function syncPower(): void {
 function startTurn(id: string, prompt: string, resume: boolean): void {
   if (live.has(id)) return;
   const t = getTask(id)!;
+  const remaining = budgetOf(t) - t.cost;
+  if (remaining <= 0.02) {
+    updateTask(id, { status: 'needs-input', note: `Budget of $${budgetOf(t).toFixed(2)} reached ($${t.cost.toFixed(2)} spent). Raise the budget to continue.` });
+    notify(`${t.title}: budget reached`, id);
+    return;
+  }
   updateTask(id, { status: 'running', note: null, blocked_until: null });
 
   let markExited!: () => void;
@@ -132,7 +139,8 @@ function startTurn(id: string, prompt: string, resume: boolean): void {
   };
 
   const handle = runTurn(
-    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: `${SYSTEM_APPEND} ${personaPrompt(t)}`, model: t.model, extraArgs: mcpArgs(t) },
+    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: `${SYSTEM_APPEND} ${personaPrompt(t)}`, model: t.model, extraArgs: [...mcpArgs(t), '--settings', settingsFor(t), '--max-budget-usd', remaining.toFixed(2)],
+      env: { FOREMAN_PORT: String(process.env.FOREMAN_PORT ?? 7777), FOREMAN_HOME: HOME_DIR, FOREMAN_TASK_ID: t.id, FOREMAN_TOKEN: taskToken(t.id) } },
     (ev) => {
       l.lastEventAt = Date.now();
       if (ev.type === 'system' && ev.subtype === 'init' && !getTask(id)!.has_session) updateTask(id, { has_session: 1 });
@@ -179,6 +187,12 @@ function onExit(id: string, l: Live, code: number | null, stderr: string): void 
     notify(`${getTask(id)!.title}: ${done ? 'ready for review' : 'needs your input'}`, id);
     return;
   }
+  if (l.gotResult && l.subtype === 'error_max_budget_usd') {
+    const cur = getTask(id)!;
+    updateTask(id, { status: 'needs-input', note: `Budget of $${budgetOf(cur).toFixed(2)} reached ($${cur.cost.toFixed(2)} spent). Raise the budget to continue.` });
+    notify(`${cur.title}: budget reached`, id);
+    return;
+  }
   if (l.gotResult && l.subtype === 'error_max_turns') {
     updateTask(id, { status: 'needs-input', note: `Hit the ${MAX_TURNS}-turn cap` });
     notify(`${getTask(id)!.title}: hit the turn cap`, id);
@@ -210,7 +224,7 @@ function recover(id: string, why: string): void {
 
 // ---------- public API ----------
 
-export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string }): Task {
+export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string; allow_web?: boolean; budget_usd?: number }): Task {
   const prompt = (i.prompt ?? '').trim();
   if (!prompt) throw new Error('prompt is required');
   const repo = repoRoot((i.repo ?? '').replace(/^~(?=\/|$)/, homedir()));
@@ -221,9 +235,9 @@ export function createTask(i: { prompt: string; repo: string; deliverable?: 'bra
   for (const n of personas) if (!getPersona(n)) throw new Error(`unknown persona: ${n}`);
   const model = i.model && /^[a-z0-9][a-z0-9._-]{1,60}$/.test(i.model) ? i.model : null;
   db.prepare(
-    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,created_at,updated_at)
-     VALUES (?,?,?,?,?,'queued',?,?,?,?,?)`,
-  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), JSON.stringify(personas), model, now, now);
+    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,allow_web,budget_usd,created_at,updated_at)
+     VALUES (?,?,?,?,?,'queued',?,?,?,?,?,?,?)`,
+  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), JSON.stringify(personas), model, i.allow_web ? 1 : 0, Number(i.budget_usd) > 0 ? Number(i.budget_usd) : null, now, now);
   const t = getTask(id)!;
   bus.emit('task', t);
   tick();
@@ -346,7 +360,7 @@ export async function mergeTask(id: string): Promise<{ into: string }> {
   await stopLive(id);
   const r = mergeLocal(t);
   removeWorktree(t, 'safe');
-  updateTask(id, { status: 'done', note: `Merged into ${r.into}` });
+  updateTask(id, { status: 'done', note: `Merged into ${r.into}`, worktree: null });
   note(id, `Merged ${t.branch} into ${r.into}.`);
   return r;
 }
@@ -365,8 +379,29 @@ export async function discardTask(id: string): Promise<void> {
   watches.delete(id);
   await stopLive(id);
   removeWorktree(t, 'force');
-  updateTask(id, { status: 'done', note: 'Discarded (worktree and branch removed)' });
+  updateTask(id, { status: 'done', note: 'Discarded (worktree and branch removed)', worktree: null });
   note(id, 'Discarded: worktree and branch removed.');
+}
+
+export function raiseBudget(id: string, usd: number): number {
+  const t = getTask(id)!;
+  if (!(usd > 0 && usd <= 1000)) throw new Error('invalid amount');
+  const next = budgetOf(t) + usd;
+  updateTask(id, { budget_usd: next });
+  note(id, `Budget raised to $${next.toFixed(2)}.`);
+  return next;
+}
+
+/** Remove worktrees of long-finished tasks. The branch is kept, so work is never lost. */
+export function gcWorktrees(): void {
+  const cutoff = Date.now() - loadPolicy().worktreeTtlDays * 86_400_000;
+  for (const t of listTasks()) {
+    if (t.status === 'done' && t.worktree && t.updated_at < cutoff && !live.has(t.id) && !watches.has(t.id)) {
+      removeWorktree(t, 'no');
+      updateTask(t.id, { worktree: null });
+      note(t.id, `Worktree removed after ${loadPolicy().worktreeTtlDays} days; branch ${t.branch} kept.`);
+    }
+  }
 }
 
 export function markReview(id: string): void {
@@ -460,6 +495,8 @@ export function start(): void {
   reconcile();
   refreshDue();
   setInterval(refreshDue, 3600_000);
+  gcWorktrees();
+  setInterval(gcWorktrees, 3600_000);
   for (const t of listTasks()) if (t.status === 'human-driven') startWatch(t.id);
   setInterval(pollWatches, 3000);
   setInterval(tick, 2000);

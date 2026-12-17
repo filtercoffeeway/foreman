@@ -99,6 +99,7 @@
       <div><label>Deliver</label><select id="p-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div>
     </div>
     <div id="p-q"></div>
+    <label class="chk"><input type="checkbox" id="p-web"> <span>Allow web access (fetch, search, curl). Off by default: web content can carry hidden instructions.</span></label>
     <label>Expert personas this agent may ask</label><div id="p-personas"></div>
     <label>Instructions for the agent (editable)</label>
     <textarea id="p-spec" rows="14"></textarea>
@@ -159,7 +160,7 @@ function renderHead() {
   if (!t) { h.append(el('div', 'empty', 'Select or add a task')); $('#reply').hidden = true; return; }
   h.append(el('h2', '', t.title));
   let pl = []; try { pl = JSON.parse(t.personas || '[]'); } catch { /* ignore */ }
-  const meta = el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}${pl.length ? ' · personas: ' + pl.join(', ') : ''}`);
+  const meta = el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}${pl.length ? ' · personas: ' + pl.join(', ') : ''}${t.allow_web ? ' · WEB ACCESS' : ''}`);
   if (t.pr_url) { const a = el('a', 'link', t.pr_url); a.href = t.pr_url; a.target = '_blank'; a.rel = 'noopener'; meta.append(a); }
   h.append(meta);
   if (t.note) h.append(el('div', 'note', t.note));
@@ -178,7 +179,7 @@ function renderHead() {
     a.append(btn('Merge locally', post('merge'), `Merge ${t.branch} into the branch currently checked out in ${t.repo}?`));
     if (!t.pr_url) a.append(btn('Create PR', post('pr'), `Push ${t.branch} to origin and open a pull request?`));
   }
-  if (t.status !== 'done') a.append(btn('Mark done', post('done')));
+  if (t.status !== 'done') a.append(btn('Raise budget +$5', post('budget', { usd: 5 })), btn('Mark done', post('done')));
   if (t.worktree && t.status !== 'queued') a.append(btn('Discard', post('discard'), 'Remove the worktree and the branch of this task, including any unmerged work?'));
   h.append(a);
   $('#reply').hidden = view !== 'activity' || ['queued', 'human-driven', 'done'].includes(t.status);
@@ -229,6 +230,9 @@ function renderEvent(e) {
     const c = el('div', 'msg persona' + (d.unknown ? ' unknown' : ''));
     c.append(el('div', 'who', `${d.unknown ? 'Persona could not answer' : 'Persona answered'}: ${d.persona}  ·  Q: ${d.question}`), el('div', '', d.answer));
     out.push(c);
+  } else if (e.type === 'policy_block') {
+    out.push(el('div', 'meta-line', `Blocked by policy (${d.tool}): ${d.reason}${d.detail ? '  ·  ' + d.detail.slice(0, 120) : ''}`));
+    out[out.length - 1].style.color = '#f87171';
   } else if (e.type === 'user_msg') out.push(el('div', 'msg user', d.text));
   else if (e.type === 'note') out.push(el('div', 'meta-line', d.text));
   else if (e.type === 'result') out.push(el('div', 'meta-line', `turn finished${d.is_error ? ' (' + d.subtype + ')' : ''} · $${(d.total_cost_usd ?? 0).toFixed(3)}`));
@@ -273,6 +277,7 @@ $('#new').onsubmit = async (ev) => {
     const first = document.createElement('option'); first.value = ''; first.textContent = p.repo ? '' : '— pick a repo —'; if (!p.repo) sel.append(first);
     for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
     sel.value = p.repo || ($('#repo').value && repoList.includes($('#repo').value) ? $('#repo').value : '');
+    $('#p-web').checked = !!p.web;
     $('#p-q').replaceChildren(...p.questions.map((q) => el('div', 'q', 'Open question: ' + q)));
     const personas = await api('/personas').catch(() => []);
     $('#p-personas').replaceChildren(...(personas.length ? personas.map((x) => {
@@ -288,7 +293,7 @@ $('#p-queue').onclick = async (e) => {
   e.preventDefault(); $('#p-err').textContent = '';
   try {
     await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value,
-      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value) });
+      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value), allow_web: $('#p-web').checked });
     $('#planDlg').close();
   } catch (err) { $('#p-err').textContent = err.message; }
 };

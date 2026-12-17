@@ -21,3 +21,21 @@ answers you give to escalated questions can be saved here) and `snapshots/` (gen
 - If a persona replies `UNKNOWN`, the question is escalated to your inbox; reply with "save to notes" ticked.
 - Agent-created personas stay `pending` until you approve them, and may only read inside the task repo or your project folders.
 - Sources must be inside your home folder; `~/.ssh`, `~/.aws`, `.env`, keys and similar are refused or unreadable.
+
+## Safety rails
+
+Agents run with `--dangerously-skip-permissions` inside a git worktree. On top of that, every tool call goes through a
+`PreToolUse` hook (`src/guard.ts`, rules in `src/guardrules.ts`, unit-tested with `npm test`):
+
+- blocks `sudo`, recursive deletes of home/system dirs, disk and system-control tools, edits to shell profiles / ssh / Foreman data
+- `branch` tasks cannot `git push` or change GitHub state; `pr` tasks can push their own branch but not force-push, delete, or touch main/master; nobody can `gh pr merge`
+- web access (WebFetch, WebSearch, curl, wget, ...) is **off** unless you tick it when reviewing the task, because web content can carry hidden instructions
+- `.env`, keys and credentials cannot be read; environment dumps are blocked
+- file edits are limited to the task worktree and temp dirs
+- each task has a budget (default $5, raise it from the UI); worktrees of tasks done for 7+ days are removed (the branch is kept)
+
+Blocks appear in the task log. Tune with `~/.foreman/policy.json` (`extraDeny` regexes, `allowWriteRoots`, `allowEnvFiles`, `defaultBudgetUsd`, `worktreeTtlDays`).
+
+**This is defence in depth, not a sandbox.** In this Claude Code version Bash deny rules in settings are not enforced, so the hook is the
+only barrier for shell commands, and it matches command text. A script that opens a socket, or an unusual way of quoting a command, can get
+past it. Don't point autonomous agents at repos or machines you could not afford to have an agent misuse.

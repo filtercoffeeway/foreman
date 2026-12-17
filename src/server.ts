@@ -1,9 +1,9 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
+import { addEvent, bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
 import { listRepos, planTask } from './intake.ts';
-import { createTask, discardTask, markDone, markReview, mergeTask, prTask, sendMessage, stopTask, takeOver } from './manager.ts';
+import { createTask, discardTask, markDone, markReview, mergeTask, prTask, raiseBudget, sendMessage, stopTask, takeOver } from './manager.ts';
 import { diffInfo } from './git.ts';
 import { approvePersona, askPersona, createPersona, deletePersona, getPersona, listPersonas, readNotes, refreshPersona, verifyToken, writeNotes } from './personas.ts';
 import { personaAsk, personaCreate, personaList } from './manager.ts';
@@ -54,6 +54,7 @@ const server = http.createServer(async (req, res) => {
       if (!/^[0-9a-f]{8}$/.test(tid) || !getTask(tid) || !verifyToken(tid, String(req.headers['x-foreman-token'] ?? ''))) return json(res, 401, { error: 'unauthorized' });
       const b = await readBody(req);
       if (path === '/api/internal/ask_persona') return json(res, 200, { text: await personaAsk(tid, String(b.persona ?? ''), String(b.question ?? '')) });
+      if (path === '/api/internal/policy_block') { addEvent(tid, 'policy_block', { tool: String(b.tool ?? ''), reason: String(b.reason ?? ''), detail: String(b.detail ?? '') }); return json(res, 200, { text: 'ok' }); }
       if (path === '/api/internal/list_personas') return json(res, 200, { text: personaList(tid) });
       if (path === '/api/internal/create_persona') return json(res, 200, { text: personaCreate(tid, b) });
       return json(res, 404, { error: 'unknown internal call' });
@@ -94,7 +95,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && path === '/api/tasks') {
       const b = await readBody(req);
-      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model }));
+      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model, allow_web: !!b.allow_web, budget_usd: b.budget_usd }));
     }
 
     if (req.method === 'GET' && path === '/api/stream') {
@@ -109,7 +110,7 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done|takeover|review|diff|merge|pr|discard))?$/);
+    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done|takeover|review|diff|merge|pr|discard|budget))?$/);
     if (m) {
       const [, id, action] = m;
       if (!getTask(id)) return json(res, 404, { error: 'no such task' });
@@ -123,6 +124,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && action === 'stop') { stopTask(id); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && action === 'done') { markDone(id); return json(res, 200, { ok: true }); }
       if (req.method === 'GET' && action === 'diff') return json(res, 200, diffInfo(getTask(id)!));
+      if (req.method === 'POST' && action === 'budget') return json(res, 200, { budget: raiseBudget(id, Number((await readBody(req)).usd)) });
       if (req.method === 'POST' && action === 'merge') return json(res, 200, await mergeTask(id));
       if (req.method === 'POST' && action === 'pr') return json(res, 200, { url: await prTask(id) });
       if (req.method === 'POST' && action === 'discard') { await discardTask(id); return json(res, 200, { ok: true }); }

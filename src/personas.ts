@@ -32,7 +32,7 @@ const ASK_TIMEOUT_MS = 6 * 60_000;
 /** Secrets and credentials no persona or agent-created persona may be pointed at or read. */
 const DENY_HOME_DIRS = new Set(['.ssh', '.aws', '.gnupg', '.config', '.claude', '.foreman', 'Library', '.kube', '.docker', '.npm', '.netrc']);
 export const SENSITIVE_DENY = [
-  'Read(**/.env)', 'Read(**/.env.*)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)',
+  'Read(**/.env)', 'Read(**/.env.local)', 'Read(**/.env.production)', 'Read(**/.env.prod)', 'Read(**/.env.staging)', 'Read(**/.env.development)', 'Read(**/*.pem)', 'Read(**/*.key)', 'Read(**/id_rsa*)', 'Read(**/id_ed25519*)',
   'Read(~/.ssh/**)', 'Read(~/.aws/**)', 'Read(~/.gnupg/**)',
 ];
 

@@ -6,7 +6,10 @@
   "description": "Taskmaster for Claude Code agents: add tasks, agents run in git worktrees, steer them from one UI.",
   "scripts": {
     "start": "node src/main.ts",
-    "dev": "node --watch src/main.ts"
+    "dev": "node --watch src/main.ts",
+    "test": "node --test test/*.test.ts"
   },
-  "engines": { "node": ">=24" }
+  "engines": {
+    "node": ">=24"
+  }
 }

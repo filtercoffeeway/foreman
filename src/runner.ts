@@ -9,6 +9,7 @@ export interface TurnOpts {
   appendSystem: string;
   model?: string | null;
   extraArgs?: string[];
+  env?: Record<string, string>;
 }
 
 export interface TurnResult {
@@ -41,7 +42,7 @@ export function runTurn(o: TurnOpts, onEvent: (ev: any) => void): TurnHandle {
   ];
 
   // detached => own process group, so we can kill claude and every tool it spawned together
-  const proc = spawn('claude', args, { cwd: o.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: process.env });
+  const proc = spawn('claude', args, { cwd: o.cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(o.env ?? {}) } });
   proc.stdin!.on('error', () => {});
   proc.stdin!.end(o.prompt);
 

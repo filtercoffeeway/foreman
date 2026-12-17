@@ -93,6 +93,8 @@ ensureColumn('tasks', 'model', 'TEXT');
 ensureColumn('tasks', 'personas', "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn('tasks', 'escalation', 'TEXT');
 ensureColumn('tasks', 'persona_asks', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('tasks', 'allow_web', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('tasks', 'budget_usd', 'REAL');
 db.exec(`
 CREATE TABLE IF NOT EXISTS personas (
   name TEXT PRIMARY KEY,
