@@ -25,6 +25,10 @@ export interface Task {
   branch: string | null;
   base_sha: string | null;
   pr_url: string | null;
+  model: string | null;
+  personas: string; // JSON array of persona names attached to this task
+  escalation: string | null; // JSON {persona, question, missing} when a persona could not answer
+  persona_asks: number;
   pid: number | null;
   retries: number;
   blocked_until: number | null;
@@ -85,6 +89,26 @@ export function ensureColumn(table: string, column: string, ddl: string): void {
 }
 ensureColumn('tasks', 'base_sha', 'TEXT');
 ensureColumn('tasks', 'pr_url', 'TEXT');
+ensureColumn('tasks', 'model', 'TEXT');
+ensureColumn('tasks', 'personas', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('tasks', 'escalation', 'TEXT');
+ensureColumn('tasks', 'persona_asks', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS personas (
+  name TEXT PRIMARY KEY,
+  description TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT 'opus',
+  sources TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'active',
+  session_id TEXT NOT NULL,
+  has_session INTEGER NOT NULL DEFAULT 0,
+  asked INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  refresh_cmd TEXT,
+  refreshed_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);`);
 
 export function getTask(id: string): Task | undefined {
   return db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as unknown as Task | undefined;

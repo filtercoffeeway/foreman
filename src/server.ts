@@ -5,6 +5,8 @@ import { bus, getEvents, getTask, listTasks, type EventRow, type Task } from './
 import { listRepos, planTask } from './intake.ts';
 import { createTask, discardTask, markDone, markReview, mergeTask, prTask, sendMessage, stopTask, takeOver } from './manager.ts';
 import { diffInfo } from './git.ts';
+import { approvePersona, askPersona, createPersona, deletePersona, getPersona, listPersonas, readNotes, refreshPersona, verifyToken, writeNotes } from './personas.ts';
+import { personaAsk, personaCreate, personaList } from './manager.ts';
 
 export const PORT = Number(process.env.FOREMAN_PORT ?? 7777);
 // Host/Origin allowlist: stops DNS-rebinding and drive-by POSTs from web pages in your browser,
@@ -46,20 +48,53 @@ const server = http.createServer(async (req, res) => {
       return void res.end(readFileSync(UI));
     }
 
+    // ---- internal: called by the per-task MCP bridge; needs the task's HMAC token ----
+    if (req.method === 'POST' && path.startsWith('/api/internal/')) {
+      const tid = String(req.headers['x-foreman-task'] ?? '');
+      if (!/^[0-9a-f]{8}$/.test(tid) || !getTask(tid) || !verifyToken(tid, String(req.headers['x-foreman-token'] ?? ''))) return json(res, 401, { error: 'unauthorized' });
+      const b = await readBody(req);
+      if (path === '/api/internal/ask_persona') return json(res, 200, { text: await personaAsk(tid, String(b.persona ?? ''), String(b.question ?? '')) });
+      if (path === '/api/internal/list_personas') return json(res, 200, { text: personaList(tid) });
+      if (path === '/api/internal/create_persona') return json(res, 200, { text: personaCreate(tid, b) });
+      return json(res, 404, { error: 'unknown internal call' });
+    }
+
+    // ---- personas (UI) ----
+    if (path === '/api/personas' && req.method === 'GET') return json(res, 200, listPersonas());
+    if (path === '/api/personas' && req.method === 'POST') {
+      const b = await readBody(req);
+      return json(res, 201, createPersona({ name: b.name, description: b.description, sources: Array.isArray(b.sources) ? b.sources : [], model: b.model, instructions: b.instructions, refreshCmd: b.refresh_cmd || null }));
+    }
+    const pm = path.match(/^\/api\/personas\/([a-z][a-z0-9-]{1,40})(?:\/(notes|approve|ask|delete|refresh))?$/);
+    if (pm) {
+      const [, pname, pact] = pm;
+      const persona = getPersona(pname);
+      if (!persona) return json(res, 404, { error: 'no such persona' });
+      if (req.method === 'GET' && !pact) return json(res, 200, { ...persona, notes: readNotes(pname) });
+      if (req.method === 'POST' && pact === 'notes') { writeNotes(pname, String((await readBody(req)).text ?? '')); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && pact === 'approve') { approvePersona(pname); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && pact === 'delete') { deletePersona(pname); return json(res, 200, { ok: true }); }
+      if (req.method === 'POST' && pact === 'refresh') return json(res, 200, { output: await refreshPersona(pname) });
+      if (req.method === 'POST' && pact === 'ask') {
+        if (persona.status !== 'active') return json(res, 409, { error: 'persona is pending approval' });
+        return json(res, 200, await askPersona(pname, String((await readBody(req)).question ?? ''), 'Asked directly by the user in the Foreman UI.'));
+      }
+    }
+
     if (path === '/favicon.ico') { res.writeHead(204); return void res.end(); }
 
     if (req.method === 'GET' && path === '/api/repos') return json(res, 200, listRepos());
 
     if (req.method === 'POST' && path === '/api/intake') {
       const b = await readBody(req);
-      return json(res, 200, await planTask(String(b.prompt ?? ''), { repoHint: b.repo ? String(b.repo) : undefined }));
+      return json(res, 200, await planTask(String(b.prompt ?? ''), { repoHint: b.repo ? String(b.repo) : undefined, personas: listPersonas().filter((p) => p.status === 'active').map((p) => ({ name: p.name, description: p.description })) }));
     }
 
     if (req.method === 'GET' && path === '/api/tasks') return json(res, 200, listTasks());
 
     if (req.method === 'POST' && path === '/api/tasks') {
       const b = await readBody(req);
-      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title }));
+      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model }));
     }
 
     if (req.method === 'GET' && path === '/api/stream') {
@@ -82,7 +117,7 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && !action) return json(res, 200, getTask(id));
       if (req.method === 'POST' && action === 'message') {
         const b = await readBody(req);
-        await sendMessage(id, String(b.text ?? ''));
+        await sendMessage(id, String(b.text ?? ''), { savePersona: !!b.savePersona });
         return json(res, 200, { ok: true });
       }
       if (req.method === 'POST' && action === 'stop') { stopTask(id); return json(res, 200, { ok: true }); }

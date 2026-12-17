@@ -7,7 +7,9 @@ import { mergeLocal, createPR, removeWorktree } from './git.ts';
 import { execFileSync as execSync } from 'node:child_process';
 import { runTurn, killTree } from './runner.ts';
 import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
-import { statSync } from 'node:fs';
+import { statSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { refreshDue, appendNote, createPersona, getPersona, askPersona, knowledgeRoots, taskToken } from './personas.ts';
 
 const MAX_CONCURRENT = Number(process.env.FOREMAN_MAX_CONCURRENT ?? 3);
 const MAX_RETRIES = 3;
@@ -20,6 +22,29 @@ const SYSTEM_APPEND = [
   'The very last line of your final message of each turn must be exactly `FOREMAN_STATUS: DONE` if the task is complete,',
   'or `FOREMAN_STATUS: QUESTION` if you need the user to respond.',
 ].join(' ');
+
+const MCP_PATH = join(import.meta.dirname, 'mcp.ts');
+const MAX_PERSONA_ASKS = Number(process.env.FOREMAN_MAX_PERSONA_ASKS ?? 20);
+
+export const taskPersonas = (t: Task): string[] => { try { return JSON.parse(t.personas) as string[]; } catch { return []; } };
+
+function personaPrompt(t: Task): string {
+  const lines = taskPersonas(t).map((n) => getPersona(n)).filter((p) => !!p)
+    .map((p) => `- ${p!.name}${p!.status === 'pending' ? ' (pending user approval, cannot answer yet)' : ''}: ${p!.description}`);
+  return [
+    'You have Foreman MCP tools: ask_persona, list_personas, create_persona.',
+    lines.length
+      ? `Expert personas attached to this task:\n${lines.join('\n')}\nBefore asking the user about something a persona covers, ask that persona. Personas answer only from their own knowledge files and cite them.`
+      : 'No expert personas are attached to this task.',
+    'If a persona says it cannot answer, stop and ask the user instead of guessing. Use create_persona only for recurring expertise no existing persona covers; it needs user approval.',
+  ].join(' ');
+}
+
+function mcpArgs(t: Task): string[] {
+  const cfg = { mcpServers: { foreman: { command: process.execPath, args: [MCP_PATH], env: {
+    FOREMAN_PORT: String(process.env.FOREMAN_PORT ?? 7777), FOREMAN_TASK_ID: t.id, FOREMAN_TOKEN: taskToken(t.id) } } } };
+  return ['--mcp-config', JSON.stringify(cfg)];
+}
 
 interface Live {
   proc: ChildProcess;
@@ -107,7 +132,7 @@ function startTurn(id: string, prompt: string, resume: boolean): void {
   };
 
   const handle = runTurn(
-    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: SYSTEM_APPEND },
+    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: `${SYSTEM_APPEND} ${personaPrompt(t)}`, model: t.model, extraArgs: mcpArgs(t) },
     (ev) => {
       l.lastEventAt = Date.now();
       if (ev.type === 'system' && ev.subtype === 'init' && !getTask(id)!.has_session) updateTask(id, { has_session: 1 });
@@ -185,17 +210,20 @@ function recover(id: string, why: string): void {
 
 // ---------- public API ----------
 
-export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string }): Task {
+export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string }): Task {
   const prompt = (i.prompt ?? '').trim();
   if (!prompt) throw new Error('prompt is required');
   const repo = repoRoot((i.repo ?? '').replace(/^~(?=\/|$)/, homedir()));
   const id = randomUUID().slice(0, 8);
   const now = Date.now();
   const title = (i.title?.trim() || prompt.split('\n')[0]).slice(0, 80);
+  const personas = [...new Set((i.personas ?? []).map(String))];
+  for (const n of personas) if (!getPersona(n)) throw new Error(`unknown persona: ${n}`);
+  const model = i.model && /^[a-z0-9][a-z0-9._-]{1,60}$/.test(i.model) ? i.model : null;
   db.prepare(
-    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,created_at,updated_at)
-     VALUES (?,?,?,?,?,'queued',?,?,?)`,
-  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), now, now);
+    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,created_at,updated_at)
+     VALUES (?,?,?,?,?,'queued',?,?,?,?,?)`,
+  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', randomUUID(), JSON.stringify(personas), model, now, now);
   const t = getTask(id)!;
   bus.emit('task', t);
   tick();
@@ -203,13 +231,23 @@ export function createTask(i: { prompt: string; repo: string; deliverable?: 'bra
 }
 
 /** Steer: interrupt the agent if it is mid-turn, then resume its session with your message. */
-export async function sendMessage(id: string, text: string): Promise<void> {
+export async function sendMessage(id: string, text: string, opts: { savePersona?: boolean } = {}): Promise<void> {
   const t = getTask(id);
   if (!t) throw new Error('no such task');
   if (!text.trim()) throw new Error('empty message');
   if (t.status === 'queued') throw new Error('task has not started yet');
   if (watches.has(id)) throw new Error('you are driving this session in a terminal; quit it first, then hand back');
   addEvent(id, 'user_msg', { text });
+  if (t.escalation) {
+    try {
+      const e = JSON.parse(t.escalation) as { persona: string; question: string };
+      if (opts.savePersona && getPersona(e.persona)) {
+        appendNote(e.persona, `- Q: ${e.question}\n  A (from the user, ${new Date().toISOString().slice(0, 10)}): ${text.trim()}`);
+        note(id, `Saved your answer to ${e.persona}'s notes.`);
+      }
+    } catch { /* malformed escalation: ignore */ }
+    updateTask(id, { escalation: null });
+  }
   const l = live.get(id);
   if (l) {
     l.killedFor = 'interrupt';
@@ -336,6 +374,47 @@ export function markReview(id: string): void {
   updateTask(id, { status: 'review', note: null });
 }
 
+// ---------- personas (called by the MCP bridge on behalf of a task agent) ----------
+
+export async function personaAsk(taskId: string, name: string, question: string): Promise<string> {
+  const t = getTask(taskId)!;
+  const allowed = taskPersonas(t);
+  const p = getPersona(name);
+  if (!p || !allowed.includes(name)) {
+    return `Persona "${name}" is not available for this task. Available: ${allowed.join(', ') || 'none'}. Ask the user instead, or propose a new persona with create_persona.`;
+  }
+  if (p.status !== 'active') return `Persona "${name}" is waiting for the user's approval and cannot answer yet. Ask the user instead.`;
+  if (t.persona_asks >= MAX_PERSONA_ASKS) return `This task has used its ${MAX_PERSONA_ASKS} persona questions. Ask the user instead.`;
+  updateTask(taskId, { persona_asks: t.persona_asks + 1 });
+  note(taskId, `Asking persona ${name}: ${question.slice(0, 160)}`);
+  const r = await askPersona(name, question, `Asked by an agent working on "${t.title}" (task ${t.id}).`);
+  addEvent(taskId, 'persona_qa', { persona: name, question, answer: r.answer, unknown: r.unknown, cost: r.cost });
+  updateTask(taskId, { cost: getTask(taskId)!.cost + r.cost });
+  if (!r.unknown) return r.answer;
+  const missing = r.answer.replace(/^\s*UNKNOWN:\s*/i, '').trim();
+  updateTask(taskId, { escalation: JSON.stringify({ persona: name, question, missing }) });
+  notify(`${t.title}: persona ${name} could not answer`, taskId);
+  return `The persona "${name}" could not answer (missing: ${missing}). Foreman escalated the question to the user. Do not guess. ` +
+    `End your turn now: state what you are blocked on and restate the question, and finish with FOREMAN_STATUS: QUESTION.`;
+}
+
+export function personaList(taskId: string): string {
+  const t = getTask(taskId)!;
+  const rows = taskPersonas(t).map((n) => getPersona(n)).filter((p) => !!p)
+    .map((p) => `- ${p!.name} [${p!.status}]: ${p!.description}`);
+  return rows.length ? rows.join('\n') : 'No personas are attached to this task.';
+}
+
+export function personaCreate(taskId: string, i: { name: string; description: string; sources: string[] }): string {
+  const t = getTask(taskId)!;
+  const roots = [...knowledgeRoots(), t.repo, ...(t.worktree ? [t.worktree] : [])].map((r) => { try { return realpathSync(r); } catch { return r; } });
+  const p = createPersona({ name: i.name, description: i.description, sources: Array.isArray(i.sources) ? i.sources.map(String) : [], status: 'pending', createdBy: taskId, restrictTo: roots });
+  updateTask(taskId, { personas: JSON.stringify([...new Set([...taskPersonas(t), p.name])]) });
+  note(taskId, `Proposed new persona "${p.name}" (pending your approval).`);
+  notify(`Persona "${p.name}" needs your approval`, taskId);
+  return `Persona "${p.name}" was created in a pending state. The user must approve it before it can answer, so for now ask the user directly.`;
+}
+
 // ---------- scheduler and restart ----------
 
 function begin(t: Task): void {
@@ -379,6 +458,8 @@ function reconcile(): void {
 
 export function start(): void {
   reconcile();
+  refreshDue();
+  setInterval(refreshDue, 3600_000);
   for (const t of listTasks()) if (t.status === 'human-driven') startWatch(t.id);
   setInterval(pollWatches, 3000);
   setInterval(tick, 2000);

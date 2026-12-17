@@ -49,6 +49,15 @@
   #diff pre { margin:0 0 12px; white-space:pre-wrap; word-break:break-all; }
   #diff .add { color:#4ade80; } #diff .del { color:#f87171; } #diff .hunk { color:#60a5fa; } #diff .dsec { color:var(--dim); }
   .link { color:var(--accent); margin-left:10px; }
+  .msg.persona { background:#1d2b27; border-left:3px solid #34d399; } .msg.persona.unknown { background:#2b2519; border-left-color:#f59e0b; }
+  .msg.persona .who { color:#34d399; font-size:12px; margin-bottom:4px; } .msg.persona.unknown .who { color:#f59e0b; }
+  .pcard { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-top:10px; }
+  .pcard .name { font-weight:600; } .pcard .badge { font-size:11px; padding:1px 7px; border-radius:8px; background:#2b3550; margin-left:6px; }
+  .pcard .badge.pending { background:#7a5a1f; } .pcard .src { color:var(--dim); font:11px ui-monospace, Menlo, monospace; word-break:break-all; }
+  .pcard .btns { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; } .pcard .btns button { padding:3px 9px; font-size:12px; }
+  .pcard textarea { width:100%; margin-top:8px; } .pans { white-space:pre-wrap; margin-top:8px; font-size:13px; background:#1f2430; border-radius:6px; padding:8px; }
+  #saveWrap { font-size:12px; color:var(--dim); display:flex; align-items:center; gap:6px; margin:6px 20px 0; }
+  .chk { display:flex; gap:6px; align-items:flex-start; font-size:13px; margin:4px 0; } .chk input { width:auto; margin-top:3px; }
   dialog { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px; width:min(760px,92vw); padding:18px 20px; }
   dialog::backdrop { background:rgba(0,0,0,.6); }
   dialog h3 { margin:0 0 10px; } dialog label { display:block; color:var(--dim); font-size:12px; margin:10px 0 4px; }
@@ -58,7 +67,7 @@
 </head>
 <body>
 <aside>
-  <header><h1>Foreman</h1><span id="need"></span></header>
+  <header><h1>Foreman</h1><span id="need"></span><button id="perBtn" style="margin-left:auto;padding:3px 10px;font-size:12px">Personas</button></header>
   <form id="new">
     <textarea id="prompt" placeholder="What should an agent do? Rough is fine, planning will tighten it." required></textarea>
     <input id="repo" list="repos" placeholder="Repo (optional, auto-detected when planning)">
@@ -69,6 +78,19 @@
     </div>
     <div id="err" class="meta-line" style="color:#f87171"></div>
   </form>
+  <dialog id="perDlg">
+    <h3>Personas</h3>
+    <div class="meta-line" style="text-align:left">Read-only experts that answer only from their own files. Task agents ask them through the foreman tools.</div>
+    <div id="per-list"></div>
+    <h3 style="margin-top:18px">New persona</h3>
+    <label>Name</label><input id="n-name" placeholder="docs-expert">
+    <label>What is it an expert in?</label><textarea id="n-desc" rows="3"></textarea>
+    <label>Knowledge sources (one absolute path per line; prefer directories; must be inside your home folder)</label><textarea id="n-src" rows="4"></textarea>
+    <div class="row"><div><label>Model</label><select id="n-model"><option>opus</option><option>sonnet</option><option>haiku</option></select></div>
+      <div><label>Refresh command (optional, runs daily)</label><input id="n-refresh" placeholder="sh /path/to/snapshot.sh"></div></div>
+    <div id="n-err" class="meta-line" style="color:#f87171"></div>
+    <div class="row"><button class="primary" id="n-create">Create persona</button><button id="n-close">Close</button></div>
+  </dialog>
   <dialog id="planDlg">
     <h3>Review task</h3>
     <label>Title</label><input id="p-title">
@@ -77,6 +99,7 @@
       <div><label>Deliver</label><select id="p-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div>
     </div>
     <div id="p-q"></div>
+    <label>Expert personas this agent may ask</label><div id="p-personas"></div>
     <label>Instructions for the agent (editable)</label>
     <textarea id="p-spec" rows="14"></textarea>
     <div id="p-err" class="meta-line" style="color:#f87171"></div>
@@ -90,6 +113,7 @@
   <div id="tabs"><button data-v="activity" class="on">Activity</button><button data-v="diff">Diff</button></div>
   <div id="log"></div>
   <div id="diff" hidden></div>
+  <label id="saveWrap" hidden><input type="checkbox" id="savePersona" checked> <span id="saveTxt"></span></label>
   <form id="reply" hidden>
     <textarea id="text" placeholder="Steer the agent… (Enter to send, Shift+Enter for newline)"></textarea>
     <button class="primary" type="submit">Send</button>
@@ -134,10 +158,15 @@ function renderHead() {
   const t = tasks.get(sel);
   if (!t) { h.append(el('div', 'empty', 'Select or add a task')); $('#reply').hidden = true; return; }
   h.append(el('h2', '', t.title));
-  const meta = el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}`);
+  let pl = []; try { pl = JSON.parse(t.personas || '[]'); } catch { /* ignore */ }
+  const meta = el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}${pl.length ? ' · personas: ' + pl.join(', ') : ''}`);
   if (t.pr_url) { const a = el('a', 'link', t.pr_url); a.href = t.pr_url; a.target = '_blank'; a.rel = 'noopener'; meta.append(a); }
   h.append(meta);
   if (t.note) h.append(el('div', 'note', t.note));
+  let esc = null; try { esc = t.escalation ? JSON.parse(t.escalation) : null; } catch { /* ignore */ }
+  if (esc) h.append(el('div', 'note', `Persona ${esc.persona} could not answer: ${esc.question}. Your reply can be saved to its notes.`));
+  $('#saveWrap').hidden = !esc || t.status === 'running';
+  if (esc) $('#saveTxt').textContent = `Save my answer to ${esc.persona}'s notes`;
   const a = el('div', 'actions');
   const btn = (label, fn, confirmMsg) => { const b = el('button', '', label); b.onclick = async () => { if (confirmMsg && !confirm(confirmMsg)) return; try { await fn(); } catch (e) { alert(e.message); } }; return b; };
   const post = (what, body) => () => api(`/tasks/${t.id}/${what}`, 'POST', body);
@@ -196,6 +225,10 @@ function renderEvent(e) {
         out.push(el('div', 'tool', `▸ ${b.name}  ${i.command ?? i.file_path ?? i.pattern ?? i.url ?? JSON.stringify(i).slice(0, 140)}`));
       }
     }
+  } else if (e.type === 'persona_qa') {
+    const c = el('div', 'msg persona' + (d.unknown ? ' unknown' : ''));
+    c.append(el('div', 'who', `${d.unknown ? 'Persona could not answer' : 'Persona answered'}: ${d.persona}  ·  Q: ${d.question}`), el('div', '', d.answer));
+    out.push(c);
   } else if (e.type === 'user_msg') out.push(el('div', 'msg user', d.text));
   else if (e.type === 'note') out.push(el('div', 'meta-line', d.text));
   else if (e.type === 'result') out.push(el('div', 'meta-line', `turn finished${d.is_error ? ' (' + d.subtype + ')' : ''} · $${(d.total_cost_usd ?? 0).toFixed(3)}`));
@@ -241,6 +274,11 @@ $('#new').onsubmit = async (ev) => {
     for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
     sel.value = p.repo || ($('#repo').value && repoList.includes($('#repo').value) ? $('#repo').value : '');
     $('#p-q').replaceChildren(...p.questions.map((q) => el('div', 'q', 'Open question: ' + q)));
+    const personas = await api('/personas').catch(() => []);
+    $('#p-personas').replaceChildren(...(personas.length ? personas.map((x) => {
+      const lab = el('label', 'chk'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = x.name; cb.checked = p.personas.includes(x.name);
+      lab.append(cb, el('span', '', `${x.name}${x.status === 'pending' ? ' (pending)' : ''} — ${x.description}`)); return lab;
+    }) : [el('div', 'meta-line', 'No personas yet. Create one from the Personas button.')]));
     $('#planDlg').showModal();
   } catch (e) { $('#err').textContent = e.message; }
   finally { btn.disabled = false; btn.textContent = 'Plan task'; }
@@ -249,7 +287,8 @@ $('#p-cancel').onclick = (e) => { e.preventDefault(); $('#planDlg').close(); };
 $('#p-queue').onclick = async (e) => {
   e.preventDefault(); $('#p-err').textContent = '';
   try {
-    await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value });
+    await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value,
+      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value) });
     $('#planDlg').close();
   } catch (err) { $('#p-err').textContent = err.message; }
 };
@@ -259,10 +298,49 @@ $('#quickBtn').onclick = async () => {
   catch (e) { $('#err').textContent = e.message; }
 };
 
+async function renderPersonas() {
+  const list = $('#per-list'); list.replaceChildren();
+  const ps = await api('/personas').catch(() => []);
+  if (!ps.length) list.append(el('div', 'meta-line', 'No personas yet.'));
+  for (const p of ps) {
+    const card = el('div', 'pcard'); const top = el('div');
+    top.append(el('span', 'name', p.name), el('span', 'badge' + (p.status === 'pending' ? ' pending' : ''), p.status), el('span', 'badge', p.model));
+    card.append(top, el('div', '', p.description), el('div', 'src', JSON.parse(p.sources).join('\n')));
+    if (p.refreshed_at) card.append(el('div', 'src', 'refreshed ' + new Date(p.refreshed_at).toLocaleString()));
+    const out = el('div'); const btns = el('div', 'btns');
+    const b = (label, fn) => { const x = el('button', '', label); x.onclick = async () => { try { await fn(); } catch (e) { alert(e.message); } }; btns.append(x); };
+    if (p.status === 'pending') b('Approve', async () => { await api(`/personas/${p.name}/approve`, 'POST'); renderPersonas(); });
+    if (p.status === 'active') b('Ask…', async () => {
+      const q = prompt(`Ask ${p.name}:`); if (!q) return;
+      out.replaceChildren(el('div', 'pans', 'Thinking…'));
+      const r = await api(`/personas/${p.name}/ask`, 'POST', { question: q }).catch((e) => ({ answer: e.message }));
+      out.replaceChildren(el('div', 'pans', r.answer));
+    });
+    b('Notes', async () => {
+      const d = await api(`/personas/${p.name}`); const ta = document.createElement('textarea'); ta.rows = 8; ta.value = d.notes;
+      const save = el('button', 'primary', 'Save notes'); save.onclick = async () => { await api(`/personas/${p.name}/notes`, 'POST', { text: ta.value }); out.replaceChildren(); };
+      out.replaceChildren(ta, save);
+    });
+    if (p.refresh_cmd) b('Refresh now', async () => { out.replaceChildren(el('div', 'pans', 'Refreshing…')); const r = await api(`/personas/${p.name}/refresh`, 'POST'); out.replaceChildren(el('div', 'pans', r.output || 'done')); renderPersonas(); });
+    b('Delete', async () => { if (!confirm(`Remove persona ${p.name}? Its folder is moved aside, not erased.`)) return; await api(`/personas/${p.name}/delete`, 'POST'); renderPersonas(); });
+    card.append(btns, out); list.append(card);
+  }
+}
+$('#perBtn').onclick = () => { renderPersonas(); $('#perDlg').showModal(); };
+$('#n-close').onclick = (e) => { e.preventDefault(); $('#perDlg').close(); };
+$('#n-create').onclick = async (e) => {
+  e.preventDefault(); $('#n-err').textContent = '';
+  try {
+    await api('/personas', 'POST', { name: $('#n-name').value, description: $('#n-desc').value, sources: $('#n-src').value.split('\n').map((x) => x.trim()).filter(Boolean), model: $('#n-model').value, refresh_cmd: $('#n-refresh').value });
+    for (const id of ['#n-name', '#n-desc', '#n-src', '#n-refresh']) $(id).value = '';
+    renderPersonas();
+  } catch (err) { $('#n-err').textContent = err.message; }
+};
+
 async function sendReply() {
   const text = $('#text').value.trim(); if (!text || !sel) return;
   $('#text').value = '';
-  try { await api(`/tasks/${sel}/message`, 'POST', { text }); } catch (e) { alert(e.message); }
+  try { await api(`/tasks/${sel}/message`, 'POST', { text, savePersona: !$('#saveWrap').hidden && $('#savePersona').checked }); } catch (e) { alert(e.message); }
 }
 $('#reply').onsubmit = (e) => { e.preventDefault(); sendReply(); };
 $('#text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendReply(); } };

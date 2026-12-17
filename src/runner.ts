@@ -7,6 +7,8 @@ export interface TurnOpts {
   prompt: string;
   maxTurns: number;
   appendSystem: string;
+  model?: string | null;
+  extraArgs?: string[];
 }
 
 export interface TurnResult {
@@ -33,6 +35,8 @@ export function runTurn(o: TurnOpts, onEvent: (ev: any) => void): TurnHandle {
     '--dangerously-skip-permissions',
     '--max-turns', String(o.maxTurns),
     '--append-system-prompt', o.appendSystem,
+    ...(o.model ? ['--model', o.model] : []),
+    ...(o.extraArgs ?? []),
     ...(o.resume ? ['--resume', o.sessionId] : ['--session-id', o.sessionId]),
   ];
 
