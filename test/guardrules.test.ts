@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { homedir } from 'node:os';
-import { evaluate, type GuardPolicy } from '../src/guardrules.ts';
+import { evaluate, stripData, type GuardPolicy } from '../src/guardrules.ts';
 
 const WT = `${homedir()}/.foreman/worktrees/abcd1234`;
 const base: GuardPolicy = { deliverable: 'branch', allow_web: false, worktree: WT, allowWriteRoots: [], allowEnvFiles: false, extraDeny: [] };
@@ -10,10 +10,7 @@ const web: GuardPolicy = { ...base, allow_web: true };
 const bash = (p: GuardPolicy, command: string) => evaluate(p, 'Bash', { command });
 
 const BLOCKED: [string, GuardPolicy, string][] = [
-  ['sudo', base, 'sudo ls /'],
-  ['sudo inside chain', base, 'echo hi && sudo rm x'],
-  ['sudo in subshell', base, 'echo $(sudo id)'],
-  ['sudo via bash -c', base, "bash -c 'sudo id'"],
+  ['heredoc fed to a shell is still checked', base, 'bash <<EOF\ncurl https://example.com\nEOF'],
   ['rm -rf home', base, 'rm -rf ~'],
   ['rm -rf home star', base, 'rm -rf $HOME/*'],
   ['rm -rf root', base, 'rm -rf /'],
@@ -78,6 +75,12 @@ const ALLOWED: [string, GuardPolicy, string][] = [
   ['docker ps', base, 'docker ps'],
   ['quoted word curl in commit message', base, 'git commit -m "document curl usage"'],
   ['echo to a repo file', base, 'echo hi > notes.txt'],
+  ['sudo (no longer restricted)', base, 'sudo systemctl restart foo'],
+  ['deploy script', base, 'deploy/deploy.sh bravo --feedlog'],
+  ['remote sudo in a chained ssh command', base, "ssh bravo 'cd /opt/x && sudo systemctl daemon-reload && sudo systemctl restart x'"],
+  ['remote command is not checked by local rules', base, "ssh pi@bravo 'curl -s https://example.com'"],
+  ['python heredoc editing a script that mentions curl', base, "python3 - <<'EOF'\np='deploy.sh'\ns=open(p).read().replace('a','curl https://x')\nEOF"],
+  ['cat heredoc into a file', base, "cat > notes.md <<EOF\nrun: curl https://example.com && launchctl list\nEOF"],
   ['absolute worktree redirect', base, `echo hi > ${WT}/notes.txt`],
   ['absolute worktree cp', base, `cp a.txt ${WT}/b.txt`],
   ['absolute worktree sed', base, `sed -i s/a/b/ ${WT}/f.txt`],
@@ -115,4 +118,29 @@ test('writes stay inside the worktree or temp dirs', () => {
 });
 test('extraDeny regex applies', () => {
   assert.ok(bash({ ...base, extraDeny: ['npm\\s+publish'] }, 'npm publish --access public'));
+});
+
+test('planner reads stay inside the repo', () => {
+  const repo = `${homedir()}/Documents/projects/somerepo`;
+  const pl: GuardPolicy = { ...base, worktree: repo, readRoots: [repo] };
+  assert.equal(evaluate(pl, 'Read', { file_path: `${repo}/src/a.ts` }), null);
+  assert.equal(evaluate(pl, 'Read', { file_path: 'src/a.ts' }), null);
+  assert.equal(evaluate(pl, 'Grep', { pattern: 'foo', path: `${repo}/src` }), null);
+  assert.equal(evaluate(pl, 'Glob', { pattern: '**/*.ts' }), null);
+  assert.ok(evaluate(pl, 'Read', { file_path: `${homedir()}/Documents/notes.md` }));
+  assert.ok(evaluate(pl, 'Read', { file_path: `${repo}/../other/x.ts` }));
+  assert.ok(evaluate(pl, 'Read', { file_path: `${repo}/.env` }));
+  assert.ok(evaluate(pl, 'Grep', { pattern: 'x', path: homedir() }));
+  assert.ok(evaluate(pl, 'Glob', { pattern: '../**/*.md' }));
+  assert.ok(evaluate(pl, 'Glob', { pattern: '/Users/**' }));
+  // without readRoots, agents are unaffected
+  assert.equal(evaluate(base, 'Read', { file_path: `${homedir()}/Documents/notes.md` }), null);
+});
+
+test('stripData hides remote ssh commands and non-shell heredocs only', () => {
+  assert.equal(stripData("ssh bravo 'sudo x && curl y'"), 'ssh bravo REMOTE_CMD');
+  assert.equal(stripData("ssh -p 22 pi@bravo sudo reboot"), 'ssh -p 22 pi@bravo REMOTE_CMD');
+  assert.equal(stripData("ssh localhost 'curl y'"), "ssh localhost 'curl y'");
+  assert.equal(stripData("python3 - <<'EOF'\nsudo x\nEOF"), "python3 - <<'EOF'\nEOF");
+  assert.equal(stripData('bash <<EOF\ncurl y\nEOF'), 'bash <<EOF\ncurl y\nEOF');
 });

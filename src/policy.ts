@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME, type Task } from './db.ts';
@@ -10,14 +11,14 @@ import type { GuardPolicy } from './guardrules.ts';
  *   { "extraDeny": ["npm\\s+publish"],       // regexes tested against every shell segment
  *     "allowWriteRoots": ["/Users/me/other"],  // extra places Edit/Write may touch (default: worktree + temp dirs)
  *     "allowEnvFiles": false,                  // let agents read .env files
- *     "defaultBudgetUsd": 5, "worktreeTtlDays": 7 }
+ *     "worktreeTtlDays": 7 }
  */
 export interface Policy {
-  extraDeny: string[]; allowWriteRoots: string[]; allowEnvFiles: boolean; defaultBudgetUsd: number; worktreeTtlDays: number;
+  extraDeny: string[]; allowWriteRoots: string[]; allowEnvFiles: boolean; worktreeTtlDays: number;
 }
 
 export function loadPolicy(): Policy {
-  const base: Policy = { extraDeny: [], allowWriteRoots: [], allowEnvFiles: false, defaultBudgetUsd: Number(process.env.FOREMAN_DEFAULT_BUDGET ?? 5), worktreeTtlDays: 7 };
+  const base: Policy = { extraDeny: [], allowWriteRoots: [], allowEnvFiles: false, worktreeTtlDays: 7 };
   const f = join(HOME, 'policy.json');
   if (!existsSync(f)) return base;
   try {
@@ -26,7 +27,6 @@ export function loadPolicy(): Policy {
       extraDeny: Array.isArray(o.extraDeny) ? o.extraDeny.map(String) : [],
       allowWriteRoots: Array.isArray(o.allowWriteRoots) ? o.allowWriteRoots.map(String) : [],
       allowEnvFiles: o.allowEnvFiles === true,
-      defaultBudgetUsd: Number(o.defaultBudgetUsd) > 0 ? Number(o.defaultBudgetUsd) : base.defaultBudgetUsd,
       worktreeTtlDays: Number(o.worktreeTtlDays) > 0 ? Number(o.worktreeTtlDays) : base.worktreeTtlDays,
     };
   } catch { return base; }
@@ -55,4 +55,24 @@ export function settingsFor(t: Task): string {
   });
 }
 
-export const budgetOf = (t: Task): number => t.budget_usd ?? loadPolicy().defaultBudgetUsd;
+const PLANNER_TOOLS = 'Read|Grep|Glob';
+
+/** --settings JSON for the task planner: read-only, confined to the given repos, same secret-file rules as agents. */
+export function plannerSettings(repos: string[]): string {
+  const pol = loadPolicy();
+  const dir = join(HOME, 'policies');
+  mkdirSync(dir, { recursive: true });
+  // one file per repo set, so concurrent planning calls never see each other's read roots
+  const file = join(dir, `planner-${createHash('sha256').update(repos.join('\n')).digest('hex').slice(0, 12)}.json`);
+  const gp: GuardPolicy = {
+    deliverable: 'branch', allow_web: false, worktree: repos[0], allowWriteRoots: [], allowEnvFiles: pol.allowEnvFiles,
+    extraDeny: pol.extraDeny, readRoots: repos,
+  };
+  writeFileSync(file, JSON.stringify(gp));
+  const command = `${shq(process.execPath)} ${shq(GUARD_PATH)} ${shq(file)}`;
+  return JSON.stringify({
+    permissions: { deny: pol.allowEnvFiles ? [] : SENSITIVE_DENY },
+    hooks: { PreToolUse: [{ matcher: PLANNER_TOOLS, hooks: [{ type: 'command', command, timeout: 15 }] }] },
+  });
+}
+

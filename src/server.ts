@@ -1,9 +1,10 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { addEvent, bus, getEvents, getTask, listTasks, type EventRow, type Task } from './db.ts';
-import { listRepos, planTask } from './intake.ts';
-import { createTask, discardTask, markDone, markReview, mergeTask, prTask, raiseBudget, runSchedule, sendMessage, stopTask, takeOver } from './manager.ts';
+import { addEvent, bus, createProject, updateProject, getEvents, getTask, listProjects, listTasks, type EventRow, type Task } from './db.ts';
+import { followUpFor, listRepos, planTask } from './intake.ts';
+import { deployProject } from './deploy.ts';
+import { createTask, mergeDeployTask, deleteTasks, setTaskProject, discardTask, markDone, markReview, mergeTask, prTask, runSchedule, sendMessage, stopTask, takeOver } from './manager.ts';
 import { diffInfo } from './git.ts';
 import { createSchedule, deleteSchedule, getSchedule, listSchedules, setScheduleEnabled } from './schedule.ts';
 import { repoRoot } from './worktree.ts';
@@ -107,14 +108,36 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && path === '/api/intake') {
       const b = await readBody(req);
-      return json(res, 200, await planTask(String(b.prompt ?? ''), { repoHint: b.repo ? String(b.repo) : undefined, personas: listPersonas().filter((p) => p.status === 'active').map((p) => ({ name: p.name, description: p.description })) }));
+      const followUp = b.from_task ? followUpFor(String(b.from_task)) : undefined;
+      const revise = b.feedback ? {
+        current: { tasks: Array.isArray(b.current?.tasks) ? b.current.tasks : [], questions: Array.isArray(b.current?.questions) ? b.current.questions : [] },
+        history: (Array.isArray(b.history) ? b.history : []).map((t: any) => ({ feedback: String(t?.feedback ?? ''), note: t?.note ? String(t.note) : undefined })),
+        feedback: String(b.feedback),
+      } : undefined;
+      return json(res, 200, await planTask(String(b.prompt ?? ''), { repoHint: b.repo ? String(b.repo) : undefined, revise, followUp, personas: listPersonas().filter((p) => p.status === 'active').map((p) => ({ name: p.name, description: p.description })) }));
     }
 
     if (req.method === 'GET' && path === '/api/tasks') return json(res, 200, listTasks());
 
     if (req.method === 'POST' && path === '/api/tasks') {
       const b = await readBody(req);
-      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model, allow_web: !!b.allow_web, budget_usd: b.budget_usd, depends_on: Array.isArray(b.depends_on) ? b.depends_on : [] }));
+      return json(res, 201, createTask({ prompt: b.prompt, repo: b.repo, deliverable: b.deliverable, title: b.title, personas: Array.isArray(b.personas) ? b.personas : [], model: b.model, allow_web: !!b.allow_web, depends_on: Array.isArray(b.depends_on) ? b.depends_on : [], project_id: b.project_id ? String(b.project_id) : null }));
+    }
+
+    if (req.method === 'POST' && path === '/api/tasks/delete') {
+      const ids = (await readBody(req)).ids;
+      if (!Array.isArray(ids) || !ids.length || ids.length > 1000) return json(res, 400, { error: 'ids must be a non-empty list' });
+      return json(res, 200, { deleted: deleteTasks(ids.map(String)) });
+    }
+
+    if (req.method === 'GET' && path === '/api/projects') return json(res, 200, listProjects());
+    if (req.method === 'POST' && path === '/api/projects') return json(res, 201, createProject(String((await readBody(req)).name ?? '')));
+    const projM = path.match(/^\/api\/projects\/([0-9a-f]{8})(?:\/(deploy))?$/);
+    if (projM && req.method === 'POST') {
+      const b = await readBody(req);
+      if (projM[2] === 'deploy') return json(res, 200, await deployProject(projM[1]));
+      if (b.deploy_repo && !listRepos().includes(String(b.deploy_repo))) return json(res, 400, { error: 'unknown repo' });
+      return json(res, 200, updateProject(projM[1], { name: b.name, deploy_repo: b.deploy_repo, deploy_cmd: b.deploy_cmd }));
     }
 
     if (req.method === 'GET' && path === '/api/stream') {
@@ -122,14 +145,16 @@ const server = http.createServer(async (req, res) => {
       res.write(': connected\n\n');
       const onTask = (t: Task) => res.write(`data: ${JSON.stringify({ kind: 'task', task: t })}\n\n`);
       const onEvent = (e: EventRow) => res.write(`data: ${JSON.stringify({ kind: 'event', event: e })}\n\n`);
+      const onDeleted = (id: string) => res.write(`data: ${JSON.stringify({ kind: 'deleted', id })}\n\n`);
       const ping = setInterval(() => res.write(': ping\n\n'), 15000);
       bus.on('task', onTask);
       bus.on('event', onEvent);
-      req.on('close', () => { clearInterval(ping); bus.off('task', onTask); bus.off('event', onEvent); });
+      bus.on('task_deleted', onDeleted);
+      req.on('close', () => { clearInterval(ping); bus.off('task', onTask); bus.off('event', onEvent); bus.off('task_deleted', onDeleted); });
       return;
     }
 
-    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done|takeover|review|diff|merge|pr|discard|budget))?$/);
+    const m = path.match(/^\/api\/tasks\/([0-9a-f]{8})(?:\/(events|message|stop|done|takeover|review|diff|merge|pr|discard|project|deploy))?$/);
     if (m) {
       const [, id, action] = m;
       if (!getTask(id)) return json(res, 404, { error: 'no such task' });
@@ -140,10 +165,14 @@ const server = http.createServer(async (req, res) => {
         await sendMessage(id, String(b.text ?? ''), { savePersona: !!b.savePersona });
         return json(res, 200, { ok: true });
       }
+      if (req.method === 'POST' && action === 'deploy') { mergeDeployTask(id); return json(res, 202, { queued: true }); }
+      if (req.method === 'POST' && action === 'project') {
+        const b = await readBody(req);
+        return json(res, 200, setTaskProject(id, b.project_id ? String(b.project_id) : null));
+      }
       if (req.method === 'POST' && action === 'stop') { stopTask(id); return json(res, 200, { ok: true }); }
       if (req.method === 'POST' && action === 'done') { markDone(id); return json(res, 200, { ok: true }); }
       if (req.method === 'GET' && action === 'diff') return json(res, 200, diffInfo(getTask(id)!));
-      if (req.method === 'POST' && action === 'budget') return json(res, 200, { budget: raiseBudget(id, Number((await readBody(req)).usd)) });
       if (req.method === 'POST' && action === 'merge') return json(res, 200, await mergeTask(id));
       if (req.method === 'POST' && action === 'pr') return json(res, 200, { url: await prTask(id) });
       if (req.method === 'POST' && action === 'discard') { await discardTask(id); return json(res, 200, { ok: true }); }
@@ -157,6 +186,17 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-export function listen(): void {
-  server.listen(PORT, '127.0.0.1', () => console.log(`foreman listening on http://127.0.0.1:${PORT}`));
+/** Binds the port, then calls onReady. Exits if another Foreman (or anything else) already has the port. */
+export function listen(onReady: () => void): void {
+  server.once('error', (e: NodeJS.ErrnoException) => {
+    if (e.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use: Foreman is probably running already (another terminal, or the old launchd service).`);
+      console.error(`Stop that one first, or run a second copy with FOREMAN_PORT=<port> and FOREMAN_HOME=<dir>. Check with: lsof -i :${PORT}`);
+    } else console.error(`Could not start the server: ${e.message}`);
+    process.exit(1);
+  });
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Foreman running at http://127.0.0.1:${PORT}  (Ctrl+C to stop; agents pause and resume on the next start)`);
+    onReady();
+  });
 }

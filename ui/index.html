@@ -11,6 +11,16 @@
   aside { background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
   header { padding:14px 16px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; }
   header h1 { font-size:15px; margin:0; letter-spacing:.3px; }
+  #menuWrap { position:relative; } #menuBtn { padding:2px 9px; font-size:15px; line-height:1.2; background:transparent; }
+  #menu { position:absolute; right:0; top:calc(100% + 6px); z-index:10; min-width:200px; background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; padding:4px; box-shadow:0 8px 24px rgba(0,0,0,.45); display:flex; flex-direction:column; }
+  #menu[hidden] { display:none; }
+  #menu button { text-align:left; background:transparent; border:0; padding:7px 10px; font-size:13px; border-radius:5px; }
+  #menu button:hover, #menu button:focus-visible { background:#2b3550; filter:none; outline:none; }
+  .pcard2 { border:1px solid var(--line); border-radius:8px; padding:4px 12px 12px; margin-top:12px; }
+  .pcard2 .btns { display:flex; gap:6px; margin-top:10px; } .pcard2 .btns button { padding:4px 10px; font-size:12px; }
+  pre.dlog { background:#0f1114; border:1px solid var(--line); border-radius:6px; padding:8px 10px; font-size:12px; white-space:pre-wrap; max-height:320px; overflow:auto; margin:6px 0; }
+  #menu hr { border:0; border-top:1px solid var(--line); margin:4px 2px; }
   #need { background:#c2410c; color:#fff; border-radius:10px; padding:1px 8px; font-size:12px; display:none; }
   form#new { padding:12px 16px; border-bottom:1px solid var(--line); display:grid; gap:8px; }
   textarea, input, select, button { font:inherit; color:var(--text); background:#0f1114; border:1px solid var(--line); border-radius:6px; padding:7px 9px; }
@@ -63,11 +73,38 @@
   dialog h3 { margin:0 0 10px; } dialog label { display:block; color:var(--dim); font-size:12px; margin:10px 0 4px; }
   dialog input, dialog select, dialog textarea { width:100%; } dialog .row { margin-top:12px; }
   #p-q .q { background:#3b2a12; border:1px solid #7a5a1f; border-radius:6px; padding:6px 10px; margin-top:8px; font-size:13px; }
+  #p-q .q input { margin-top:6px; background:#1a1510; }
+  #p-thread { display:flex; flex-direction:column; gap:6px; margin-top:6px; }
+  #p-thread .u, #p-thread .a { font-size:13px; white-space:pre-wrap; border-radius:6px; padding:6px 10px; }
+  #p-thread .u { background:#23283a; align-self:flex-end; max-width:85%; } #p-thread .a { background:#1f2430; color:var(--dim); max-width:85%; }
+  #p-fb { min-height:44px; }
+  #p-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-top:14px; } #p-tabs:empty { display:none; }
+  #p-tabs .tab { display:flex; align-items:center; gap:6px; padding:4px 10px; font-size:12px; background:transparent; color:var(--dim); max-width:240px; }
+  #p-tabs .tab span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #p-tabs .tab.on { background:#2b3550; color:var(--text); border-color:#3b4a75; }
+  #p-tabs .tab .x { color:var(--dim); padding:0 2px; } #p-tabs .tab .x:hover { color:#f87171; }
+  #p-tabs .add { padding:4px 10px; font-size:12px; background:transparent; color:var(--dim); border-style:dashed; }
+  #p-task { border:1px solid var(--line); border-radius:8px; padding:2px 12px 12px; margin-top:8px; }
+  .grp { display:flex; align-items:center; gap:8px; padding:7px 16px; background:#171a20; border-bottom:1px solid var(--line); cursor:pointer;
+    font-size:12px; font-weight:600; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; position:sticky; top:0; z-index:1; }
+  .grp:hover { color:var(--text); } .grp .n { font-weight:400; margin-left:auto; text-transform:none; letter-spacing:0; } .grp .need { color:#f97316; }
+  .projpick { display:flex; gap:6px; align-items:center; } .projpick select { flex:1; min-width:0; } .projpick input { flex:1; min-width:0; }
+  .projpick button { padding:4px 10px; flex:none; }
+  #head .projpick { display:inline-flex; margin-top:6px; } #head .projpick select { font-size:12px; padding:3px 6px; }
 </style>
 </head>
 <body>
 <aside>
-  <header><h1>Foreman</h1><span id="need"></span><span style="margin-left:auto"></span><button id="schBtn" style="padding:3px 10px;font-size:12px">Schedules</button><button id="perBtn" style="padding:3px 10px;font-size:12px">Personas</button></header>
+  <header><h1>Foreman</h1><span id="need"></span><span style="margin-left:auto"></span>
+    <div id="menuWrap"><button id="menuBtn" title="Menu" aria-label="Menu" aria-haspopup="true" aria-expanded="false">☰</button>
+      <div id="menu" role="menu" hidden>
+        <button id="schBtn" role="menuitem">Schedules</button>
+        <button id="perBtn" role="menuitem">Personas</button>
+        <button id="projBtn" role="menuitem">Projects…</button>
+        <hr>
+        <button id="cleanBtn" role="menuitem">Clean up old tasks…</button>
+      </div>
+    </div></header>
   <form id="new">
     <textarea id="prompt" placeholder="What should an agent do? Rough is fine, planning will tighten it." required></textarea>
     <input id="repo" list="repos" placeholder="Repo (optional, auto-detected when planning)">
@@ -107,20 +144,57 @@
     <div class="row"><button class="primary" id="n-create">Create persona</button><button id="n-close">Close</button></div>
   </dialog>
   <dialog id="planDlg">
-    <h3>Review task</h3>
-    <label>Title</label><input id="p-title">
-    <div class="row">
-      <div><label>Repo</label><select id="p-repo"></select></div>
-      <div><label>Deliver</label><select id="p-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div>
-    </div>
+    <h3 id="p-head">Review task</h3>
+    <div id="p-from" class="meta-line"></div>
+    <label>Project</label><div id="p-project"></div>
     <div id="p-q"></div>
-    <label class="chk"><input type="checkbox" id="p-web"> <span>Allow web access (fetch, search, curl). Off by default: web content can carry hidden instructions.</span></label>
-    <label>Start after (optional): builds on the branch of the first one in the same repo</label><select id="p-deps" multiple size="3"></select>
-    <label>Expert personas this agent may ask</label><div id="p-personas"></div>
-    <label>Instructions for the agent (editable)</label>
-    <textarea id="p-spec" rows="14"></textarea>
+    <div id="p-tabs"></div>
+    <div id="p-task">
+      <label>Title</label><input id="p-title">
+      <div class="row">
+        <div><label>Repo</label><select id="p-repo"></select></div>
+        <div><label>Deliver</label><select id="p-deliv"><option value="branch">branch</option><option value="pr">PR</option></select></div>
+      </div>
+      <label class="chk"><input type="checkbox" id="p-web"> <span>Allow web access (fetch, search, curl). Off by default: web content can carry hidden instructions.</span></label>
+      <label>Start after (optional): waits for these; builds on the branch of the first one in the same repo</label><select id="p-deps" multiple size="4"></select>
+      <label>Expert personas this agent may ask</label><div id="p-personas"></div>
+      <label>Instructions for the agent (editable)</label>
+      <textarea id="p-spec" rows="14"></textarea>
+    </div>
+    <label>Refine with the planner: say what to change (split, merge, drop or reorder tasks too), or answer the open questions above. Your manual edits are kept.</label>
+    <div id="p-thread"></div>
+    <textarea id="p-fb" placeholder="e.g. Split the API client into its own task, make the tests wait for it, deliver as a PR (Cmd/Ctrl+Enter to revise)"></textarea>
+    <div class="row"><button id="p-revise">Revise plan</button><button id="p-undo" disabled>Undo revision</button></div>
     <div id="p-err" class="meta-line" style="color:#f87171"></div>
     <div class="row"><button class="primary" id="p-queue">Queue task</button><button id="p-cancel">Cancel</button></div>
+  </dialog>
+  <dialog id="projDlg">
+    <h3>Projects</h3>
+    <div class="meta-line">With a deploy command, agents in the project stop at review instead of deploying. <b>Merge &amp; deploy</b> on a task then pulls the repo,
+      merges the task into its default branch and runs the command there, one deploy at a time, so parallel tasks never overwrite each other.</div>
+    <div id="proj-list"></div>
+    <div class="row"><button id="proj-close">Close</button></div>
+  </dialog>
+  <dialog id="cleanDlg">
+    <h3>Clean up old tasks</h3>
+    <div class="meta-line">Deletes the tasks, their activity logs and their worktrees. Their git branches are kept, so committed work is not lost. This cannot be undone.</div>
+    <div class="row">
+      <div><label>Not updated in</label><select id="c-age"><option value="1">1 day</option><option value="7" selected>7 days</option><option value="30">30 days</option><option value="0">any time (all)</option></select></div>
+      <div><label>Project</label><select id="c-proj"></select></div>
+    </div>
+    <label class="chk"><input type="checkbox" id="c-done" checked> <span>Done and failed tasks</span></label>
+    <label class="chk"><input type="checkbox" id="c-open"> <span>Also tasks waiting for you (in review or needing input)</span></label>
+    <div id="c-list" class="meta-line" style="max-height:180px; overflow:auto; margin-top:8px"></div>
+    <div id="c-err" class="meta-line" style="color:#f87171"></div>
+    <div class="row"><button class="primary" id="c-go">Delete</button><button id="c-cancel">Cancel</button></div>
+  </dialog>
+  <dialog id="fuDlg">
+    <h3>Follow-up task</h3>
+    <div id="fu-from" class="meta-line"></div>
+    <label>What should happen next? The planner reads this task's results and the repo, and may split the work into several tasks.</label>
+    <textarea id="fu-text" rows="4"></textarea>
+    <div id="fu-err" class="meta-line" style="color:#f87171"></div>
+    <div class="row"><button class="primary" id="fu-plan">Plan follow-up</button><button id="fu-cancel">Cancel</button></div>
   </dialog>
   <div id="filters"><button data-f="all" class="on">All</button><button data-f="need">Needs you</button><button data-f="run">Active</button><button data-f="done">Done</button></div>
   <div id="list"></div>
@@ -141,6 +215,44 @@ const $ = (s) => document.querySelector(s);
 const tasks = new Map();
 const evCache = new Map(); // task id -> events[]
 let sel = null, filter = 'all', view = 'activity';
+let projects = []; // [{id, name}]
+const collapsed = new Set(JSON.parse(localStorage.getItem('foreman.collapsed') || '[]'));
+async function loadProjects() { projects = await api('/projects').catch(() => []); }
+
+/**
+ * Project dropdown with a "+ New project…" entry that turns into an inline name box.
+ * onPick(id|null) runs when the user settles on a project (including a newly created one).
+ */
+function projectPicker(value, onPick) {
+  const box = el('div', 'projpick');
+  let current = value || '';
+  const showSelect = () => {
+    const s = document.createElement('select');
+    const opt = (v, label) => { const o = document.createElement('option'); o.value = v; o.textContent = label; return o; };
+    s.append(opt('', 'No project'), ...projects.map((p) => opt(p.id, p.name)), opt('__new', '+ New project…'));
+    s.value = current;
+    s.onchange = () => { if (s.value === '__new') showInput(); else { current = s.value; onPick(current || null); } };
+    box.replaceChildren(s);
+  };
+  const showInput = () => {
+    const inp = document.createElement('input'); inp.placeholder = 'New project name'; inp.maxLength = 60;
+    const add = el('button', 'primary', 'Add'), cancel = el('button', '', 'Cancel');
+    const create = async () => {
+      if (!inp.value.trim()) return inp.focus();
+      try {
+        const p = await api('/projects', 'POST', { name: inp.value });
+        await loadProjects(); current = p.id; showSelect(); onPick(p.id); renderList();
+      } catch (e) { inp.setCustomValidity(e.message); inp.reportValidity(); }
+    };
+    add.onclick = (e) => { e.preventDefault(); create(); };
+    cancel.onclick = (e) => { e.preventDefault(); showSelect(); };
+    inp.oninput = () => inp.setCustomValidity('');
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); create(); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); showSelect(); } };
+    box.replaceChildren(inp, add, cancel); inp.focus();
+  };
+  showSelect();
+  return box;
+}
 
 async function api(path, method = 'GET', body) {
   const r = await fetch('/api' + path, { method, headers: method === 'GET' ? {} : { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -160,18 +272,36 @@ function renderList() {
   const arr = [...tasks.values()].filter(inF).sort(filter === 'need' ? (a, b) => a.updated_at - b.updated_at
     : (a, b) => (ORDER[a.status] - ORDER[b.status]) || (b.updated_at - a.updated_at));
   const n = [...tasks.values()].filter((t) => t.status === 'needs-input' || t.status === 'review').length;
-  for (const t of arr) {
+  const rowFor = (t) => {
     const row = el('div', 'task' + (t.id === sel ? ' sel' : ''));
     row.append(el('div', 'dot s-' + t.status));
     const body = el('div'); body.append(el('div', 't', t.title), el('div', 'm', `${t.status} · ${t.deliverable} · ${ago(t.updated_at)} ago`));
-    row.append(body); row.onclick = () => select(t.id); list.append(row);
+    row.append(body); row.onclick = () => select(t.id); return row;
+  };
+  const known = new Set(projects.map((p) => p.id));
+  if (!projects.length) { for (const t of arr) list.append(rowFor(t)); }
+  else {
+    // one group per project (alphabetical), then tasks without a project
+    const groups = [...projects.map((p) => ({ key: p.id, name: p.name })), { key: '', name: 'No project' }];
+    for (const g of groups) {
+      const items = arr.filter((t) => (known.has(t.project_id) ? t.project_id : '') === g.key);
+      if (!items.length) continue;
+      const needs = items.filter((t) => t.status === 'needs-input' || t.status === 'review').length;
+      const head = el('div', 'grp'); const shut = collapsed.has(g.key);
+      head.append(el('span', '', (shut ? '▸ ' : '▾ ') + g.name), el('span', 'n' + (needs ? ' need' : ''), needs ? `${needs} need you · ${items.length}` : String(items.length)));
+      head.onclick = () => { collapsed.has(g.key) ? collapsed.delete(g.key) : collapsed.add(g.key); localStorage.setItem('foreman.collapsed', JSON.stringify([...collapsed])); renderList(); };
+      list.append(head);
+      if (!shut) for (const t of items) list.append(rowFor(t));
+    }
   }
   $('#need').style.display = n ? '' : 'none'; $('#need').textContent = n + ' need you';
   document.title = (n ? `(${n}) ` : '') + 'Foreman';
 }
 
 function renderHead() {
-  const h = $('#head'); h.replaceChildren();
+  const h = $('#head');
+  if (h.querySelector('.projpick input') && h.contains(document.activeElement)) return; // don't wipe a project name being typed
+  h.replaceChildren();
   const t = tasks.get(sel);
   if (!t) { h.append(el('div', 'empty', 'Select or add a task')); $('#reply').hidden = true; return; }
   h.append(el('h2', '', t.title));
@@ -179,6 +309,9 @@ function renderHead() {
   const meta = el('div', 'meta', `${t.status} · ${t.branch ?? 'no branch yet'} · $${t.cost.toFixed(2)} · ${t.repo}${pl.length ? ' · personas: ' + pl.join(', ') : ''}${t.allow_web ? ' · WEB ACCESS' : ''}`);
   if (t.pr_url) { const a = el('a', 'link', t.pr_url); a.href = t.pr_url; a.target = '_blank'; a.rel = 'noopener'; meta.append(a); }
   h.append(meta);
+  h.append(projectPicker(t.project_id, async (pid) => {
+    try { tasks.set(t.id, await api(`/tasks/${t.id}/project`, 'POST', { project_id: pid })); renderList(); } catch (e) { alert(e.message); }
+  }));
   if (t.note) h.append(el('div', 'note', t.note));
   let esc = null; try { esc = t.escalation ? JSON.parse(t.escalation) : null; } catch { /* ignore */ }
   if (esc) h.append(el('div', 'note', `Persona ${esc.persona} could not answer: ${esc.question}. Your reply can be saved to its notes.`));
@@ -191,11 +324,21 @@ function renderHead() {
   if (live) a.append(btn('Stop', post('stop')));
   if (t.has_session && !['queued', 'done', 'human-driven'].includes(t.status)) a.append(btn('Take over in terminal', post('takeover')));
   if (t.status === 'needs-input') a.append(btn('Hand back to agent', post('message', { text: 'Continue the task from where you left off.' })), btn('Move to review', post('review')));
+  const proj = projects.find((p) => p.id === t.project_id);
+  if (t.status === 'review' && proj?.deploy_cmd && proj.deploy_repo === t.repo && t.note !== 'Deploying…') {
+    a.append(btn(t.pr_url ? 'Deploy merged PR' : 'Merge & deploy', post('deploy'),
+      `${t.pr_url ? 'Check the PR is merged on GitHub' : `Merge ${t.branch} into the default branch of ${t.repo}`}, pull from origin first, then run:\n\n${proj.deploy_cmd}\n\nfrom ${t.repo}?`));
+  }
   if (t.worktree && t.status === 'review') {
     a.append(btn('Merge locally', post('merge'), `Merge ${t.branch} into the branch currently checked out in ${t.repo}?`));
     if (!t.pr_url) a.append(btn('Create PR', post('pr'), `Push ${t.branch} to origin and open a pull request?`));
   }
-  if (t.status !== 'done') a.append(btn('Raise budget +$5', post('budget', { usd: 5 })), btn('Mark done', post('done')));
+  if (t.has_session && ['review', 'done', 'needs-input', 'failed'].includes(t.status)) a.append(btn('Follow-up task', () => openFollowUp(t)));
+  if (t.status !== 'done') a.append(btn('Mark done', post('done')));
+  if (['done', 'failed', 'review', 'needs-input'].includes(t.status)) a.append(btn('Delete', async () => {
+    const r = await api('/tasks/delete', 'POST', { ids: [t.id] });
+    if (!r.deleted.length) throw new Error('This task cannot be deleted right now (a waiting task depends on it, or it is busy).');
+  }, `Delete "${t.title}" and its activity log${t.worktree ? ' and worktree' : ''}?${t.branch ? ` The branch ${t.branch} is kept.` : ''} This cannot be undone.`));
   if (t.worktree && t.status !== 'queued') a.append(btn('Discard', post('discard'), 'Remove the worktree and the branch of this task, including any unmerged work?'));
   h.append(a);
   $('#reply').hidden = view !== 'activity' || ['queued', 'human-driven', 'done'].includes(t.status);
@@ -228,7 +371,7 @@ function setView(v) {
   renderHead();
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => setView(b.dataset.v); });
-document.querySelectorAll('#filters button').forEach((b) => { b.onclick = () => { filter = b.dataset.f; document.querySelectorAll('#filters button').forEach((x) => x.classList.toggle('on', x === b)); renderList(); }; });
+document.querySelectorAll('#filters button[data-f]').forEach((b) => { b.onclick = () => { filter = b.dataset.f; document.querySelectorAll('#filters button[data-f]').forEach((x) => x.classList.toggle('on', x === b)); renderList(); }; });
 
 function renderEvent(e) {
   let d; try { d = JSON.parse(e.data); } catch { return []; }
@@ -251,6 +394,7 @@ function renderEvent(e) {
     out[out.length - 1].style.color = '#f87171';
   } else if (e.type === 'user_msg') out.push(el('div', 'msg user', d.text));
   else if (e.type === 'note') out.push(el('div', 'meta-line', d.text));
+  else if (e.type === 'deploy_log') out.push(el('pre', 'dlog', d.text));
   else if (e.type === 'result') out.push(el('div', 'meta-line', `turn finished${d.is_error ? ' (' + d.subtype + ')' : ''} · $${(d.total_cost_usd ?? 0).toFixed(3)}`));
   return out;
 }
@@ -283,38 +427,302 @@ async function createFrom(body) {
   $('#prompt').value = ''; tasks.set(t.id, t); select(t.id); loadRepos();
 }
 
+// Planning session for the review dialog: the request, the planned tasks, revision rounds and undo snapshots.
+// plan.tasks: [{key, title, repo, deliverable, spec, personas[], web, after[] (keys in this plan), deps[] (existing task ids)}]
+let plan = null;
+const clone = (x) => JSON.parse(JSON.stringify(x));
+const planTask = (key) => plan.tasks.find((t) => t.key === key);
+
+/** Copies the form into the active task. */
+function saveActive() {
+  const t = plan && planTask(plan.active); if (!t) return;
+  const picked = [...$('#p-deps').selectedOptions].map((o) => o.value);
+  Object.assign(t, {
+    title: $('#p-title').value, repo: $('#p-repo').value || null, deliverable: $('#p-deliv').value, spec: $('#p-spec').value, web: $('#p-web').checked,
+    personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value),
+    after: picked.filter((v) => v.startsWith('plan:')).map((v) => v.slice(5)), deps: picked.filter((v) => !v.startsWith('plan:')),
+  });
+}
+
+function showActive() {
+  const t = planTask(plan.active);
+  $('#p-title').value = t.title; $('#p-spec').value = t.spec; $('#p-deliv').value = t.deliverable; $('#p-web').checked = !!t.web;
+  const sel = $('#p-repo'); sel.replaceChildren();
+  if (!t.repo) { const first = document.createElement('option'); first.value = ''; first.textContent = '— pick a repo —'; sel.append(first); }
+  for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
+  sel.value = t.repo || '';
+  document.querySelectorAll('#p-personas input').forEach((c) => { c.checked = (t.personas || []).includes(c.value); });
+  const opt = (v, label, on) => { const o = document.createElement('option'); o.value = v; o.textContent = label; o.selected = on; return o; };
+  $('#p-deps').replaceChildren(
+    ...plan.tasks.map((x, i) => [x, i]).filter(([x]) => x.key !== t.key).map(([x, i]) => opt('plan:' + x.key, `This plan, task ${i + 1}: ${x.title}`, (t.after || []).includes(x.key))),
+    ...[...tasks.values()].filter((x) => !['done', 'failed'].includes(x.status)).map((x) => opt(x.id, `${x.title} (${x.status})`, (t.deps || []).includes(x.id))),
+  );
+  renderTabs();
+}
+
+function renderTabs() {
+  const many = plan.tasks.length > 1;
+  $('#p-head').textContent = many ? `Review ${plan.tasks.length} tasks` : 'Review task';
+  $('#p-queue').textContent = many ? `Queue ${plan.tasks.length} tasks` : 'Queue task';
+  const box = $('#p-tabs'); box.replaceChildren();
+  plan.tasks.forEach((t, i) => {
+    const b = el('button', 'tab' + (t.key === plan.active ? ' on' : ''));
+    b.append(el('span', '', `${i + 1}. ${t.title || 'Untitled'}`));
+    if ((t.after || []).length) b.title = 'Waits for: ' + t.after.map((k) => plan.tasks.findIndex((x) => x.key === k) + 1).join(', ');
+    b.onclick = (e) => { e.preventDefault(); if (t.key !== plan.active) { saveActive(); plan.active = t.key; showActive(); } };
+    if (many) {
+      const x = el('span', 'x', '×'); x.title = 'Remove this task from the plan';
+      x.onclick = (e) => {
+        e.preventDefault(); e.stopPropagation(); saveActive();
+        plan.undo.push({ tasks: clone(plan.tasks), questions: plan.questions.slice(), history: plan.history.slice() });
+        plan.tasks = plan.tasks.filter((y) => y.key !== t.key);
+        for (const y of plan.tasks) y.after = (y.after || []).filter((k) => k !== t.key);
+        if (plan.active === t.key) plan.active = plan.tasks[0].key;
+        showActive(); renderThread();
+      };
+      b.append(x);
+    }
+    box.append(b);
+  });
+  if (plan.tasks.length < 8) {
+    const add = el('button', 'add', '+ Add task'); add.title = 'Add an empty task to this plan (or ask the planner to split one)';
+    add.onclick = (e) => {
+      e.preventDefault(); saveActive();
+      let n = plan.tasks.length + 1; while (planTask('t' + n)) n++;
+      const cur = planTask(plan.active);
+      plan.tasks.push({ key: 't' + n, title: '', repo: cur?.repo ?? null, deliverable: cur?.deliverable ?? 'branch', spec: '', personas: [], web: false, after: [], deps: [] });
+      plan.active = 't' + n; showActive(); $('#p-title').focus();
+    };
+    box.append(add);
+  }
+}
+
+/** Shows a plan returned by the planner, keeping what it cannot know about (existing-task deps, manual repo picks). */
+function setPlan(p, prev = []) {
+  const old = new Map(prev.map((t) => [t.key, t]));
+  plan.tasks = p.tasks.map((t) => ({ ...t, repo: t.repo ?? old.get(t.key)?.repo ?? null, deps: old.get(t.key)?.deps ?? [] }));
+  plan.questions = p.questions;
+  if (!planTask(plan.active)) plan.active = plan.tasks[0].key;
+  $('#p-q').replaceChildren(...p.questions.map((q) => {
+    const d = el('div', 'q', 'Open question: ' + q); const inp = document.createElement('input');
+    inp.placeholder = 'Your answer (sent with Revise plan)'; inp.dataset.q = q; d.append(inp); return d;
+  }));
+  showActive();
+}
+
+function renderThread() {
+  $('#p-thread').replaceChildren(...plan.history.flatMap((t) => [el('div', 'u', t.feedback), ...(t.note ? [el('div', 'a', t.note)] : [])]));
+  $('#p-undo').disabled = !plan.undo.length;
+}
+
+/** Plans a request (optionally as a follow-up to a task) and opens the review dialog. */
+async function openPlan({ prompt, repoHint, fromTask, project }) {
+  const p = await api('/intake', 'POST', { prompt, repo: repoHint, from_task: fromTask });
+  if (repoHint && repoList.includes(repoHint)) for (const t of p.tasks) t.repo ??= repoHint;
+  plan = { prompt, repoHint, fromTask, history: [], undo: [], questions: [], tasks: [], active: null };
+  $('#p-err').textContent = ''; $('#p-fb').value = '';
+  const from = fromTask && tasks.get(fromTask);
+  $('#p-from').textContent = from ? `Follow-up on: ${from.title}` : ''; $('#p-from').hidden = !from;
+  const personas = await api('/personas').catch(() => []);
+  $('#p-personas').replaceChildren(...(personas.length ? personas.map((x) => {
+    const lab = el('label', 'chk'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = x.name;
+    lab.append(cb, el('span', '', `${x.name}${x.status === 'pending' ? ' (pending)' : ''} — ${x.description}`)); return lab;
+  }) : [el('div', 'meta-line', 'No personas yet. Create one from the Personas button.')]));
+  await loadProjects();
+  const want = project !== undefined ? project : localStorage.getItem('foreman.lastProject') || '';
+  plan.project = projects.some((x) => x.id === want) ? want : null;
+  $('#p-project').replaceChildren(projectPicker(plan.project, (pid) => { plan.project = pid; }));
+  setPlan(p); renderThread();
+  if (p.note) $('#p-thread').append(el('div', 'a', p.note));
+  $('#planDlg').showModal();
+}
+
 $('#new').onsubmit = async (ev) => {
   ev.preventDefault(); $('#err').textContent = '';
-  const btn = $('#planBtn'); btn.disabled = true; btn.textContent = 'Planning…';
-  try {
-    const p = await api('/intake', 'POST', { prompt: $('#prompt').value, repo: $('#repo').value || undefined });
-    $('#p-title').value = p.title; $('#p-spec').value = p.spec; $('#p-deliv').value = p.deliverable; $('#p-err').textContent = '';
-    const sel = $('#p-repo'); sel.replaceChildren();
-    const first = document.createElement('option'); first.value = ''; first.textContent = p.repo ? '' : '— pick a repo —'; if (!p.repo) sel.append(first);
-    for (const r of repoList) { const o = document.createElement('option'); o.value = r; o.textContent = base(r) + '  ' + r; sel.append(o); }
-    sel.value = p.repo || ($('#repo').value && repoList.includes($('#repo').value) ? $('#repo').value : '');
-    $('#p-deps').replaceChildren(...[...tasks.values()].filter((t) => !['done', 'failed'].includes(t.status)).map((t) => { const o = document.createElement('option'); o.value = t.id; o.textContent = `${t.title} (${t.status})`; return o; }));
-    $('#p-web').checked = !!p.web;
-    $('#p-q').replaceChildren(...p.questions.map((q) => el('div', 'q', 'Open question: ' + q)));
-    const personas = await api('/personas').catch(() => []);
-    $('#p-personas').replaceChildren(...(personas.length ? personas.map((x) => {
-      const lab = el('label', 'chk'); const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = x.name; cb.checked = p.personas.includes(x.name);
-      lab.append(cb, el('span', '', `${x.name}${x.status === 'pending' ? ' (pending)' : ''} — ${x.description}`)); return lab;
-    }) : [el('div', 'meta-line', 'No personas yet. Create one from the Personas button.')]));
-    $('#planDlg').showModal();
-  } catch (e) { $('#err').textContent = e.message; }
+  const btn = $('#planBtn'); btn.disabled = true; btn.textContent = 'Planning (reading the repo)…';
+  try { await openPlan({ prompt: $('#prompt').value, repoHint: $('#repo').value || undefined }); }
+  catch (e) { $('#err').textContent = e.message; }
   finally { btn.disabled = false; btn.textContent = 'Plan task'; }
 };
-$('#p-cancel').onclick = (e) => { e.preventDefault(); $('#planDlg').close(); };
-$('#p-queue').onclick = async (e) => {
-  e.preventDefault(); $('#p-err').textContent = '';
+
+function openFollowUp(t) {
+  $('#fu-from').textContent = `From: ${t.title}  ·  ${t.repo}`; $('#fu-err').textContent = '';
+  $('#fu-text').value = 'Make the code changes recommended in the findings.';
+  $('#fuDlg').dataset.task = t.id; $('#fuDlg').showModal(); $('#fu-text').select();
+}
+async function planFollowUp() {
+  const t = tasks.get($('#fuDlg').dataset.task); if (!t) return;
+  const text = $('#fu-text').value.trim(); if (!text) { $('#fu-err').textContent = 'Say what should happen next.'; return; }
+  const btn = $('#fu-plan'); btn.disabled = true; btn.textContent = 'Planning (reading results and repo)…'; $('#fu-err').textContent = '';
+  try { await openPlan({ prompt: text, repoHint: t.repo, fromTask: t.id, project: t.project_id || null }); $('#fuDlg').close(); }
+  catch (e) { $('#fu-err').textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = 'Plan follow-up'; }
+}
+$('#fu-plan').onclick = (e) => { e.preventDefault(); planFollowUp(); };
+$('#fu-text').onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); planFollowUp(); } };
+$('#fu-cancel').onclick = (e) => { e.preventDefault(); $('#fuDlg').close(); };
+
+async function revisePlan() {
+  const answers = [...document.querySelectorAll('#p-q input')].filter((i) => i.value.trim()).map((i) => `Q: ${i.dataset.q}\nA: ${i.value.trim()}`);
+  const feedback = [...answers, $('#p-fb').value.trim()].filter(Boolean).join('\n\n');
+  if (!feedback) { $('#p-err').textContent = 'Write what to change, or answer an open question.'; return; }
+  const btn = $('#p-revise'); btn.disabled = true; btn.textContent = 'Revising…'; $('#p-err').textContent = '';
   try {
-    await createFrom({ prompt: $('#p-spec').value, title: $('#p-title').value, repo: $('#p-repo').value, deliverable: $('#p-deliv').value,
-      personas: [...document.querySelectorAll('#p-personas input:checked')].map((c) => c.value), allow_web: $('#p-web').checked,
-      depends_on: [...$('#p-deps').selectedOptions].map((o) => o.value) });
-    $('#planDlg').close();
-  } catch (err) { $('#p-err').textContent = err.message; }
+    saveActive();
+    const before = clone(plan.tasks);
+    const current = { tasks: before.map(({ deps, ...t }) => t), questions: plan.questions };
+    const p = await api('/intake', 'POST', { prompt: plan.prompt, repo: plan.repoHint, from_task: plan.fromTask, current, history: plan.history, feedback });
+    plan.undo.push({ tasks: before, questions: plan.questions.slice(), history: plan.history.slice() });
+    plan.history.push({ feedback, note: p.note || 'Updated the plan.' });
+    setPlan(p, before); renderThread(); $('#p-fb').value = '';
+  } catch (e) { $('#p-err').textContent = e.message; }
+  finally { btn.disabled = false; btn.textContent = 'Revise plan'; }
+}
+$('#p-revise').onclick = (e) => { e.preventDefault(); revisePlan(); };
+$('#p-fb').onkeydown = (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); revisePlan(); } };
+$('#p-undo').onclick = (e) => {
+  e.preventDefault(); const prev = plan.undo.pop(); if (!prev) return;
+  plan.history = prev.history; setPlan({ tasks: prev.tasks, questions: prev.questions }, prev.tasks); renderThread();
 };
+$('#p-cancel').onclick = (e) => { e.preventDefault(); $('#planDlg').close(); };
+
+/** Creation order: every task after the plan tasks it waits for (the server already broke any cycles). */
+function queueOrder(ts) {
+  const done = new Set(), out = [];
+  while (out.length < ts.length) {
+    const next = ts.find((t) => !done.has(t.key) && (t.after || []).every((k) => done.has(k) || !ts.some((x) => x.key === k)))
+      ?? ts.find((t) => !done.has(t.key)); // a cycle made by hand: just go in order
+    done.add(next.key); out.push(next);
+  }
+  return out;
+}
+
+$('#p-queue').onclick = async (e) => {
+  e.preventDefault(); $('#p-err').textContent = ''; saveActive();
+  const bad = plan.tasks.find((t) => !t.repo || !t.spec.trim());
+  if (bad) { plan.active = bad.key; showActive(); $('#p-err').textContent = `Task ${plan.tasks.indexOf(bad) + 1} needs ${bad.repo ? 'instructions' : 'a repo'}.`; return; }
+  const btn = $('#p-queue'); btn.disabled = true;
+  const ids = new Map(); let first = null, failing = null;
+  try {
+    for (const t of queueOrder(plan.tasks)) {
+      failing = t;
+      const created = await api('/tasks', 'POST', {
+        prompt: t.spec, title: t.title, repo: t.repo, deliverable: t.deliverable, personas: t.personas, allow_web: t.web, project_id: plan.project,
+        depends_on: [...(t.deps || []), ...(t.after || []).map((k) => ids.get(k)).filter(Boolean)],
+      });
+      ids.set(t.key, created.id); tasks.set(created.id, created); first ??= created.id;
+    }
+    localStorage.setItem('foreman.lastProject', plan.project || '');
+    if (!plan.fromTask) $('#prompt').value = '';
+    $('#planDlg').close(); renderList(); select(first); loadRepos();
+  } catch (err) {
+    // keep only what was not created, and point the rest at the tasks that now exist
+    for (const t of plan.tasks) t.deps = [...(t.deps || []), ...(t.after || []).filter((k) => ids.has(k)).map((k) => ids.get(k))];
+    plan.tasks = plan.tasks.filter((t) => !ids.has(t.key));
+    for (const t of plan.tasks) t.after = (t.after || []).filter((k) => !ids.has(k));
+    if (!planTask(plan.active)) plan.active = plan.tasks[0].key;
+    showActive(); renderList();
+    $('#p-err').textContent = (ids.size ? `Queued ${ids.size}; ` : '') + `could not queue "${failing?.title || 'task'}": ${err.message}`;
+    if (failing && planTask(failing.key)) { plan.active = failing.key; showActive(); }
+  } finally { btn.disabled = false; }
+};
+// ---- clean up old tasks ----
+const DELETABLE = ['done', 'failed', 'review', 'needs-input'];
+function cleanCandidates() {
+  const days = Number($('#c-age').value), cutoff = Date.now() - days * 86_400_000, proj = $('#c-proj').value;
+  const statuses = [...($('#c-done').checked ? ['done', 'failed'] : []), ...($('#c-open').checked ? ['review', 'needs-input'] : [])];
+  const waitingOn = new Set([...tasks.values()].filter((t) => t.status === 'waiting').flatMap((t) => { try { return JSON.parse(t.depends_on || '[]'); } catch { return []; } }));
+  return [...tasks.values()].filter((t) => statuses.includes(t.status) && (!days || t.updated_at < cutoff) && !waitingOn.has(t.id)
+    && (proj === '*' || (proj === '' ? !projects.some((p) => p.id === t.project_id) : t.project_id === proj)))
+    .sort((a, b) => a.updated_at - b.updated_at);
+}
+function renderClean() {
+  const c = cleanCandidates();
+  $('#c-list').replaceChildren(...(c.length ? c.map((t) => el('div', '', `${t.title}  ·  ${t.status}  ·  ${ago(t.updated_at)} ago`)) : [el('div', '', 'No tasks match.')]));
+  $('#c-go').textContent = c.length ? `Delete ${c.length} task${c.length === 1 ? '' : 's'}` : 'Delete'; $('#c-go').disabled = !c.length;
+}
+// ---- projects ----
+async function renderProjects() {
+  await Promise.all([loadProjects(), loadRepos()]);
+  const box = $('#proj-list'); box.replaceChildren();
+  if (!projects.length) box.append(el('div', 'meta-line', 'No projects yet. Create one from the Project dropdown when you review a task.'));
+  for (const p of projects) {
+    const c = el('div', 'pcard2');
+    const name = document.createElement('input'); name.value = p.name; name.maxLength = 60;
+    const repo = document.createElement('select');
+    const opt = (v, l) => { const o = document.createElement('option'); o.value = v; o.textContent = l; return o; };
+    repo.append(opt('', '— no deploys —'), ...repoList.map((r) => opt(r, base(r) + '  ' + r)));
+    const used = [...tasks.values()].filter((t) => t.project_id === p.id).map((t) => t.repo);
+    repo.value = p.deploy_repo || '';
+    if (!repo.value && used.length) repo.dataset.suggest = used.sort((a, b) => used.filter((x) => x === b).length - used.filter((x) => x === a).length)[0];
+    const cmd = document.createElement('input'); cmd.value = p.deploy_cmd || ''; cmd.placeholder = 'e.g. deploy/deploy.sh bravo   (runs in the repo, from its default branch)';
+    cmd.oninput = () => { if (cmd.value && !repo.value && repo.dataset.suggest) repo.value = repo.dataset.suggest; };
+    const msg = el('div', 'meta-line'); const outBox = el('div');
+    const save = el('button', 'primary', 'Save'), dep = el('button', '', 'Deploy now');
+    dep.title = 'Pull and deploy the default branch as it is, without merging a task';
+    dep.disabled = !p.deploy_cmd;
+    save.onclick = async () => {
+      try { await api(`/projects/${p.id}`, 'POST', { name: name.value, deploy_repo: repo.value || null, deploy_cmd: cmd.value }); msg.textContent = 'Saved.'; await loadProjects(); renderList(); renderHead(); dep.disabled = !cmd.value.trim(); }
+      catch (e) { msg.textContent = e.message; }
+    };
+    dep.onclick = async () => {
+      if (!confirm(`Pull and deploy the default branch of ${p.deploy_repo}:\n\n${p.deploy_cmd}\n\nNo task is merged. Continue?`)) return;
+      dep.disabled = true; dep.textContent = 'Deploying…'; msg.textContent = ''; outBox.replaceChildren();
+      try {
+        const r = await api(`/projects/${p.id}/deploy`, 'POST');
+        msg.textContent = r.ok ? `Deployed @ ${r.rev}.` : `Deploy failed: ${r.error}`;
+        if (r.output) outBox.append(el('pre', 'dlog', r.output));
+      } catch (e) { msg.textContent = e.message; }
+      finally { dep.disabled = false; dep.textContent = 'Deploy now'; }
+    };
+    const b = el('div', 'btns'); b.append(save, dep);
+    c.append(el('label', '', 'Name'), name, el('label', '', 'Deploy from repo'), repo, el('label', '', 'Deploy command'), cmd, b, msg, outBox);
+    box.append(c);
+  }
+}
+$('#projBtn').onclick = () => { renderProjects(); $('#projDlg').showModal(); };
+$('#proj-close').onclick = (e) => { e.preventDefault(); $('#projDlg').close(); };
+
+// ---- header menu ----
+function setMenu(open) { $('#menu').hidden = !open; $('#menuBtn').setAttribute('aria-expanded', String(open)); if (open) $('#menu button').focus(); }
+$('#menuBtn').onclick = (e) => { e.stopPropagation(); setMenu($('#menu').hidden); };
+$('#menu').addEventListener('click', (e) => { if (e.target.closest('button')) setMenu(false); });
+document.addEventListener('click', (e) => { if (!$('#menu').hidden && !e.target.closest('#menuWrap')) setMenu(false); });
+document.addEventListener('keydown', (e) => {
+  if ($('#menu').hidden) return;
+  const items = [...document.querySelectorAll('#menu button')], i = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') { setMenu(false); $('#menuBtn').focus(); }
+  else if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+});
+
+$('#cleanBtn').onclick = async () => {
+  await loadProjects();
+  const opt = (v, l) => { const o = document.createElement('option'); o.value = v; o.textContent = l; return o; };
+  $('#c-proj').replaceChildren(opt('*', 'All projects'), ...projects.map((p) => opt(p.id, p.name)), opt('', 'No project'));
+  $('#c-err').textContent = ''; renderClean(); $('#cleanDlg').showModal();
+};
+['#c-age', '#c-proj', '#c-done', '#c-open'].forEach((q) => { $(q).onchange = renderClean; });
+$('#c-cancel').onclick = (e) => { e.preventDefault(); $('#cleanDlg').close(); };
+$('#c-go').onclick = async (e) => {
+  e.preventDefault(); const ids = cleanCandidates().map((t) => t.id); if (!ids.length) return;
+  $('#c-go').disabled = true;
+  try {
+    const r = await api('/tasks/delete', 'POST', { ids });
+    for (const id of r.deleted) forgetTask(id);
+    const skipped = ids.length - r.deleted.length;
+    if (skipped) { $('#c-err').textContent = `${skipped} task${skipped === 1 ? '' : 's'} could not be deleted right now (busy, or another task waits on it).`; renderClean(); }
+    else $('#cleanDlg').close();
+  } catch (err) { $('#c-err').textContent = err.message; $('#c-go').disabled = false; }
+};
+
+function forgetTask(id) {
+  if (!tasks.delete(id)) return;
+  evCache.delete(id);
+  if (sel === id) { sel = null; $('#log').replaceChildren(); $('#diff').replaceChildren(); if (location.hash) history.replaceState(null, '', location.pathname); renderHead(); }
+  renderList();
+}
+
 $('#quickBtn').onclick = async () => {
   $('#err').textContent = '';
   try { await createFrom({ prompt: $('#prompt').value, repo: $('#repo').value, deliverable: 'branch' }); }
@@ -394,13 +802,14 @@ $('#reply').onsubmit = (e) => { e.preventDefault(); sendReply(); };
 $('#text').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendReply(); } };
 
 (async () => {
-  await loadRepos();
+  await Promise.all([loadRepos(), loadProjects()]);
   for (const t of await api('/tasks')) tasks.set(t.id, t);
   renderList();
   const es = new EventSource('/api/stream');
   es.onmessage = (m) => {
     const d = JSON.parse(m.data);
-    if (d.kind === 'task') { tasks.set(d.task.id, d.task); renderList(); if (d.task.id === sel) { renderHead(); if (view === 'diff') loadDiff(); } }
+    if (d.kind === 'deleted') forgetTask(d.id);
+    else if (d.kind === 'task') { tasks.set(d.task.id, d.task); renderList(); if (d.task.id === sel) { renderHead(); if (view === 'diff') loadDiff(); } }
     else if (d.kind === 'event') {
       const c = evCache.get(d.event.task_id); if (c) c.push(d.event);
       if (d.event.task_id === sel) appendEvent(d.event);

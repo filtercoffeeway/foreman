@@ -37,7 +37,7 @@ async function main(): Promise<void> {
       });
     }
   } catch { /* the block still applies */ }
-  process.stderr.write(`Foreman policy blocked this ${tool} call: ${reason}. Do not try to work around it; if the task truly needs it, say so and stop so the user can decide.\n`);
+  process.stderr.write(`Foreman policy blocked this ${tool} call: ${reason}. Do not try to work around it. If the task truly needs it, ask a relevant persona (ask_persona) whether there is another way; if there is none, explain and ask the user.\n`);
   process.exit(2);
 }
 void main();

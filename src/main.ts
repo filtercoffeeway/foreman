@@ -1,8 +1,8 @@
 import { listen } from './server.ts';
 import { start, shutdown } from './manager.ts';
 
-start();
-listen();
+// Bind the port first: if another Foreman already runs, exit before touching any agent session.
+listen(() => start());
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {

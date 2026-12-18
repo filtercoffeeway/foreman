@@ -1,16 +1,17 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { HOME as HOME_DIR, db, bus, getTask, listTasks, updateTask, addEvent, type Task } from './db.ts';
+import { HOME as HOME_DIR, db, bus, getTask, getProject, listTasks, updateTask, addEvent, type Task } from './db.ts';
 import { createWorktree, repoRoot } from './worktree.ts';
 import { mergeLocal, createPR, removeWorktree } from './git.ts';
 import { execFileSync as execSync } from 'node:child_process';
 import { runTurn, killTree } from './runner.ts';
 import { takeoverCommand, openTerminal, interactiveSessionAlive, findTranscript, readNewLines } from './takeover.ts';
-import { statSync, realpathSync } from 'node:fs';
+import { statSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDue, listSchedules, markRun, getSchedule } from './schedule.ts';
-import { settingsFor, budgetOf, loadPolicy } from './policy.ts';
+import { settingsFor, loadPolicy } from './policy.ts';
+import { mergeAndDeploy } from './deploy.ts';
 import { refreshDue, appendNote, createPersona, getPersona, askPersona, knowledgeRoots, taskToken } from './personas.ts';
 
 const MAX_CONCURRENT = Number(process.env.FOREMAN_MAX_CONCURRENT ?? 3);
@@ -23,6 +24,7 @@ const SYSTEM_APPEND = [
   'If you are genuinely blocked or need a decision from the user, ask one concise question and stop.',
   'The very last line of your final message of each turn must be exactly `FOREMAN_STATUS: DONE` if the task is complete,',
   'or `FOREMAN_STATUS: QUESTION` if you need the user to respond.',
+  'Deploying, sudo and ssh to the user\'s machines are allowed when the task calls for them.',
 ].join(' ');
 
 const MCP_PATH = join(import.meta.dirname, 'mcp.ts');
@@ -30,13 +32,22 @@ const MAX_PERSONA_ASKS = Number(process.env.FOREMAN_MAX_PERSONA_ASKS ?? 20);
 
 export const taskPersonas = (t: Task): string[] => { try { return JSON.parse(t.personas) as string[]; } catch { return []; } };
 
+/** Projects with a deploy command deploy through Foreman after review, so parallel tasks never overwrite each other's deploys. */
+function deployPrompt(t: Task): string {
+  const p = t.project_id ? getProject(t.project_id) : undefined;
+  if (!p?.deploy_cmd) return '';
+  return `Deploys for this project go through Foreman: after review the user merges this branch and Foreman runs \`${p.deploy_cmd}\` from the merged ${p.deploy_repo}. `
+    + 'Do not deploy yourself (from this branch other tasks\' work would be overwritten). When the work is ready, say what the deploy should do and how to verify it, and stop for review. '
+    + 'Read-only checks on the target hosts are fine.';
+}
+
 function personaPrompt(t: Task): string {
   const lines = taskPersonas(t).map((n) => getPersona(n)).filter((p) => !!p)
     .map((p) => `- ${p!.name}${p!.status === 'pending' ? ' (pending user approval, cannot answer yet)' : ''}: ${p!.description}`);
   return [
     'You have Foreman MCP tools: ask_persona, list_personas, create_persona.',
     lines.length
-      ? `Expert personas attached to this task:\n${lines.join('\n')}\nBefore asking the user about something a persona covers, ask that persona. Personas answer only from their own knowledge files and cite them.`
+      ? `Expert personas attached to this task:\n${lines.join('\n')}\nBefore asking the user about something a persona covers, ask that persona: how to do something on the systems it knows, whether a step such as a deploy is expected, or which way is safe. Do not stop to ask the user what a persona can answer. Personas answer only from their own knowledge files and cite them.`
       : 'No expert personas are attached to this task.',
     'If a persona says it cannot answer, stop and ask the user instead of guessing. Use create_persona only for recurring expertise no existing persona covers; it needs user approval.',
   ].join(' ');
@@ -123,12 +134,6 @@ function syncPower(): void {
 function startTurn(id: string, prompt: string, resume: boolean): void {
   if (live.has(id)) return;
   const t = getTask(id)!;
-  const remaining = budgetOf(t) - t.cost;
-  if (remaining <= 0.02) {
-    updateTask(id, { status: 'needs-input', note: `Budget of $${budgetOf(t).toFixed(2)} reached ($${t.cost.toFixed(2)} spent). Raise the budget to continue.` });
-    notify(`${t.title}: budget reached`, id);
-    return;
-  }
   updateTask(id, { status: 'running', note: null, blocked_until: null });
 
   let markExited!: () => void;
@@ -140,7 +145,7 @@ function startTurn(id: string, prompt: string, resume: boolean): void {
   };
 
   const handle = runTurn(
-    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: `${SYSTEM_APPEND} ${personaPrompt(t)}`, model: t.model, extraArgs: [...mcpArgs(t), '--settings', settingsFor(t), '--max-budget-usd', remaining.toFixed(2)],
+    { cwd: t.worktree!, sessionId: t.session_id, resume, prompt, maxTurns: MAX_TURNS, appendSystem: `${SYSTEM_APPEND} ${personaPrompt(t)} ${deployPrompt(t)}`, model: t.model, extraArgs: [...mcpArgs(t), '--settings', settingsFor(t)],
       env: { FOREMAN_PORT: String(process.env.FOREMAN_PORT ?? 7777), FOREMAN_HOME: HOME_DIR, FOREMAN_TASK_ID: t.id, FOREMAN_TOKEN: taskToken(t.id) } },
     (ev) => {
       l.lastEventAt = Date.now();
@@ -188,12 +193,6 @@ function onExit(id: string, l: Live, code: number | null, stderr: string): void 
     notify(`${getTask(id)!.title}: ${done ? 'ready for review' : 'needs your input'}`, id);
     return;
   }
-  if (l.gotResult && l.subtype === 'error_max_budget_usd') {
-    const cur = getTask(id)!;
-    updateTask(id, { status: 'needs-input', note: `Budget of $${budgetOf(cur).toFixed(2)} reached ($${cur.cost.toFixed(2)} spent). Raise the budget to continue.` });
-    notify(`${cur.title}: budget reached`, id);
-    return;
-  }
   if (l.gotResult && l.subtype === 'error_max_turns') {
     updateTask(id, { status: 'needs-input', note: `Hit the ${MAX_TURNS}-turn cap` });
     notify(`${getTask(id)!.title}: hit the turn cap`, id);
@@ -225,7 +224,7 @@ function recover(id: string, why: string): void {
 
 // ---------- public API ----------
 
-export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string; allow_web?: boolean; budget_usd?: number; depends_on?: string[]; schedule_id?: string }): Task {
+export function createTask(i: { prompt: string; repo: string; deliverable?: 'branch' | 'pr'; title?: string; personas?: string[]; model?: string; allow_web?: boolean; depends_on?: string[]; schedule_id?: string; project_id?: string | null }): Task {
   const prompt = (i.prompt ?? '').trim();
   if (!prompt) throw new Error('prompt is required');
   const repo = repoRoot((i.repo ?? '').replace(/^~(?=\/|$)/, homedir()));
@@ -237,15 +236,22 @@ export function createTask(i: { prompt: string; repo: string; deliverable?: 'bra
   const model = i.model && /^[a-z0-9][a-z0-9._-]{1,60}$/.test(i.model) ? i.model : null;
   const deps = [...new Set((i.depends_on ?? []).map(String))];
   for (const d of deps) if (!getTask(d)) throw new Error(`unknown dependency task: ${d}`);
+  const projectId = i.project_id ? String(i.project_id) : null;
+  if (projectId && !getProject(projectId)) throw new Error(`unknown project: ${projectId}`);
   const startStatus = deps.length && !depsSatisfied(deps) ? 'waiting' : 'queued';
   db.prepare(
-    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,allow_web,budget_usd,depends_on,schedule_id,created_at,updated_at)
+    `INSERT INTO tasks(id,title,prompt,repo,deliverable,status,session_id,personas,model,allow_web,depends_on,schedule_id,project_id,created_at,updated_at)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', startStatus, randomUUID(), JSON.stringify(personas), model, i.allow_web ? 1 : 0, Number(i.budget_usd) > 0 ? Number(i.budget_usd) : null, JSON.stringify(deps), i.schedule_id ?? null, now, now);
+  ).run(id, title, prompt, repo, i.deliverable === 'pr' ? 'pr' : 'branch', startStatus, randomUUID(), JSON.stringify(personas), model, i.allow_web ? 1 : 0, JSON.stringify(deps), i.schedule_id ?? null, projectId, now, now);
   const t = getTask(id)!;
   bus.emit('task', t);
   tick();
   return t;
+}
+
+export function setTaskProject(id: string, projectId: string | null): Task {
+  if (projectId && !getProject(projectId)) throw new Error(`unknown project: ${projectId}`);
+  return updateTask(id, { project_id: projectId });
 }
 
 /** Steer: interrupt the agent if it is mid-turn, then resume its session with your message. */
@@ -358,6 +364,16 @@ async function stopLive(id: string): Promise<void> {
   if (l) { l.killedFor = 'stop'; killTree(l.proc); await l.exited; }
 }
 
+/** Merge & deploy through Foreman (see deploy.ts): stop the agent, merge, deploy, then remove the worktree. */
+export function mergeDeployTask(id: string): void {
+  if (watches.has(id)) throw new Error('terminal session still open');
+  mergeAndDeploy(id, {
+    beforeMerge: (tid) => stopLive(tid),
+    afterMerge: (tid) => { const t = getTask(tid)!; if (t.worktree) { removeWorktree(t, 'safe'); updateTask(tid, { worktree: null }); } },
+    notify,
+  });
+}
+
 export async function mergeTask(id: string): Promise<{ into: string }> {
   const t = getTask(id)!;
   if (watches.has(id)) throw new Error('terminal session still open');
@@ -387,13 +403,28 @@ export async function discardTask(id: string): Promise<void> {
   note(id, 'Discarded: worktree and branch removed.');
 }
 
-export function raiseBudget(id: string, usd: number): number {
-  const t = getTask(id)!;
-  if (!(usd > 0 && usd <= 1000)) throw new Error('invalid amount');
-  const next = budgetOf(t) + usd;
-  updateTask(id, { budget_usd: next });
-  note(id, `Budget raised to $${next.toFixed(2)}.`);
-  return next;
+/** Statuses with no agent process and nothing scheduled to run: safe to delete. */
+export const DELETABLE = new Set(['done', 'failed', 'review', 'needs-input']);
+
+/**
+ * Deletes tasks and their activity logs, and removes their worktrees. Git branches are kept, so committed work survives.
+ * Returns the ids actually deleted (tasks that are running, waiting or driven in a terminal are skipped).
+ */
+export function deleteTasks(ids: string[]): string[] {
+  const gone: string[] = [];
+  for (const id of new Set(ids)) {
+    const t = getTask(id);
+    if (!t || !DELETABLE.has(t.status) || live.has(id) || watches.has(id)) continue;
+    // a task still waiting on this one would otherwise lose its base branch silently
+    if (listTasks().some((x) => x.status === 'waiting' && depsOf(x).includes(id))) continue;
+    if (t.worktree) removeWorktree(t, 'no');
+    db.prepare('DELETE FROM events WHERE task_id = ?').run(id);
+    db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
+    try { rmSync(join(HOME_DIR, 'policies', `${id}.json`), { force: true }); } catch { /* best effort */ }
+    bus.emit('task_deleted', id);
+    gone.push(id);
+  }
+  return gone;
 }
 
 /** Remove worktrees of long-finished tasks. The branch is kept, so work is never lost. */
@@ -519,9 +550,17 @@ function tick(): void {
 }
 
 /** After a daemon restart: resume everything that was mid-flight. */
+/** True if the task's worktree belongs to this Foreman home (a copied database must never touch another instance's agents). */
+function ownsWorktree(t: Task): boolean {
+  if (!t.worktree) return true;
+  const mine = join(HOME_DIR, 'worktrees');
+  try { return realpathSync(t.worktree).startsWith(realpathSync(mine) + '/'); } catch { return t.worktree.startsWith(mine + '/'); }
+}
+
 function reconcile(): void {
   for (const t of listTasks()) {
     if (t.status !== 'running' && t.status !== 'interrupted') continue;
+    if (!ownsWorktree(t)) { console.error(`Skipping task ${t.id}: its worktree ${t.worktree} belongs to another Foreman home.`); continue; }
     // A crashed daemon can leave an orphaned claude behind; two writers on one session would corrupt it.
     if (t.pid && pidAlive(t.pid)) {
       try {

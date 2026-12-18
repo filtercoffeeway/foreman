@@ -14,6 +14,7 @@ export interface GuardPolicy {
   allowWriteRoots: string[];
   allowEnvFiles: boolean;
   extraDeny: string[]; // regex sources tested against every shell segment
+  readRoots?: string[]; // if set, Read/Grep/Glob may only look inside these dirs (used by the read-only task planner)
 }
 
 const HOME = homedir();
@@ -74,6 +75,38 @@ export function segments(cmd: string): string[] {
   return out;
 }
 
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ssh', 'sudo', 'su', 'doas', 'eval', 'source', '.', 'xargs', 'env', 'exec']);
+const LOCAL_HOSTS = /^(?:[^@\s]+@)?(?:localhost|127(?:\.\d+){3}|::1|0\.0\.0\.0)$/i;
+
+/**
+ * Text that is data rather than commands, removed before the rules run:
+ * - heredoc bodies fed to anything but a shell (e.g. a python script that edits a file containing the word sudo);
+ * - the remote command of `ssh <host> ...`: it runs on another machine, and these rules protect this one.
+ *   ssh to localhost is kept, since it runs here.
+ */
+export function stripData(cmd: string): string {
+  // heredocs: <<EOF, <<-EOF, <<'EOF', <<"EOF"
+  const lines = cmd.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    out.push(line);
+    const m = line.match(/^(.*?)<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/);
+    if (!m) continue;
+    const before = normalize(m[1].split(/&&|\|\||;|\|/).pop() ?? '').trim();
+    const word = (before.split(/\s+/)[0] ?? '').replace(/^.*\//, '');
+    const toShell = SHELLS.has(word);
+    let j = i + 1;
+    while (j < lines.length && lines[j].replace(/^\t+/, '') !== m[3]) j++;
+    if (!toShell) { i = j; if (j < lines.length) out.push(lines[j]); } // drop the body, keep the terminator line
+  }
+  let s = out.join('\n');
+  // ssh remote commands (quoted or bare, up to the end of the segment)
+  s = s.replace(/(^|[\s;&|(])ssh((?:\s+-[A-Za-z]+(?:\s+(?!-)[^\s'"]+)?)*)\s+([^\s'"-][^\s'"]*)\s+('(?:[^']*)'|"(?:[^"\\]|\\.)*"|[^;&|\n]+)/g,
+    (all, pre, opts, host, _remote) => (LOCAL_HOSTS.test(host) ? all : `${pre}ssh${opts} ${host} REMOTE_CMD`));
+  return s;
+}
+
 const WRAPPERS = new Set(['env', 'command', 'nohup', 'time', 'exec', 'builtin', 'nice', 'xargs', 'stdbuf', 'caffeinate', 'then', 'do', 'else', '!', '{', '(']);
 
 /** Drop leading VAR=value assignments and wrapper commands so rules see the real command word. */
@@ -111,13 +144,12 @@ function ghVerdict(tokens: string[], isPr: boolean): string | null {
 
 function bashVerdict(p: GuardPolicy, command: string): string | null {
   const isPr = p.deliverable === 'pr';
-  for (const raw of segments(command)) {
+  for (const raw of segments(stripData(command))) {
     const seg = normalize(raw);
     if (!seg) continue;
     const toks = seg.split(/\s+/);
     const cmd = toks[0].replace(/^.*\//, ''); // /usr/bin/curl -> curl
 
-    if (/^(sudo|su|doas)$/.test(cmd)) return 'privilege escalation (sudo/su) is not allowed';
     if (cmd === 'rm') {
       const flags = toks.slice(1).filter((t) => t.startsWith('-'));
       const recursive = flags.some((f) => /^-[a-zA-Z]*[rR]/.test(f) || f === '--recursive');
@@ -161,6 +193,11 @@ function bashVerdict(p: GuardPolicy, command: string): string | null {
 
 // ---------- entry point ----------
 
+function outsideReadRoots(p: GuardPolicy, abs: string): boolean {
+  if (!p.readRoots) return false;
+  return !p.readRoots.map(realish).some((r) => abs === r || abs.startsWith(r + sep));
+}
+
 export function evaluate(p: GuardPolicy, tool: string, input: Record<string, any>): string | null {
   const cwd = p.worktree;
   switch (tool) {
@@ -172,7 +209,10 @@ export function evaluate(p: GuardPolicy, tool: string, input: Record<string, any
     case 'Read':
     case 'NotebookRead': {
       const f = input.file_path ?? input.notebook_path;
-      return f && isSensitivePath(expand(String(f), cwd), p.allowEnvFiles) ? 'reading secret files (.env, keys, credentials) is not allowed' : null;
+      if (!f) return null;
+      const abs = expand(String(f), cwd);
+      if (isSensitivePath(abs, p.allowEnvFiles)) return 'reading secret files (.env, keys, credentials) is not allowed';
+      return outsideReadRoots(p, abs) ? `reads are limited to ${p.readRoots!.join(', ')}` : null;
     }
     case 'Grep':
     case 'Glob': {
@@ -181,6 +221,8 @@ export function evaluate(p: GuardPolicy, tool: string, input: Record<string, any
         if (typeof v !== 'string' || !v) continue;
         if (SENSITIVE_TOKEN.test(' ' + v) && !p.allowEnvFiles) return 'searching secret files (.env, keys, credentials) is not allowed';
         if (k === 'path' && isSensitivePath(expand(v, cwd), p.allowEnvFiles)) return 'searching secret locations is not allowed';
+        if (k === 'path' && outsideReadRoots(p, expand(v, cwd))) return `searches are limited to ${p.readRoots!.join(', ')}`;
+        if (k !== 'path' && p.readRoots && /^(\/|~|\$HOME)|(^|\/)\.\.(\/|$)/.test(v)) return 'search patterns must stay inside the repo (no absolute paths or ..)';
       }
       return null;
     }
